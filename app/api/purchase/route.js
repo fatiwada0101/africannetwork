@@ -199,6 +199,8 @@ export async function POST(request) {
           shared_users: planDevices,
           rate_limit: rateLimit,
           expiry_mode: hotspotSettings.expiry_mode || 'elapsed',
+          routerId: body.router_id || undefined,
+          broadcastOnlineRouters: !body.router_id,
         });
       } catch (routerErr) {
         console.warn('MikroTik router API failed during wallet purchase, checking fallback pool:', routerErr.message);

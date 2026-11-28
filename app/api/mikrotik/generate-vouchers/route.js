@@ -5,16 +5,47 @@ import { validateAdminAuth, unauthorizedResponse } from '@/lib/admin-auth';
 import { validateBody, voucherGenerateSchema } from '@/lib/schemas';
 import { durationSeconds } from '@/lib/voucher-expiry';
 
-function parseDataLimitToBytes(limit) {
-  if (!limit || limit === 'unlimited') return null;
-  const str = String(limit).trim().toUpperCase();
-  const num = parseFloat(str);
-  if (isNaN(num)) return null;
+function parseDataLimit(limit) {
+  if (!limit) return { bytes: null, label: 'unlimited' };
+  const raw = String(limit).trim();
+  if (!raw || raw.toLowerCase() === 'unlimited' || raw === '0') {
+    return { bytes: null, label: 'unlimited' };
+  }
+  const match = raw.match(/^(\d+(?:\.\d+)?)\s*(TB|T|GB|G|MB|M|KB|K|B)?$/i);
+  if (!match) {
+    const num = parseFloat(raw);
+    if (isNaN(num) || num <= 0) return { bytes: null, label: 'unlimited' };
+    const upper = raw.toUpperCase();
+    if (upper.includes('TB') || upper.includes('T')) return { bytes: Math.round(num * 1024 * 1024 * 1024 * 1024), label: `${num}TB` };
+    if (upper.includes('GB') || upper.includes('G')) return { bytes: Math.round(num * 1024 * 1024 * 1024), label: `${num}GB` };
+    if (upper.includes('MB') || upper.includes('M')) return { bytes: Math.round(num * 1024 * 1024), label: `${num}MB` };
+    if (upper.includes('KB') || upper.includes('K')) return { bytes: Math.round(num * 1024), label: `${num}KB` };
+    return { bytes: Math.round(num * 1024 * 1024 * 1024), label: `${num}GB` };
+  }
 
-  if (str.includes('GB')) return Math.round(num * 1024 * 1024 * 1024);
-  if (str.includes('MB')) return Math.round(num * 1024 * 1024);
-  if (str.includes('KB')) return Math.round(num * 1024);
-  return Math.round(num);
+  const num = parseFloat(match[1]);
+  const unit = (match[2] || '').toUpperCase();
+  if (!Number.isFinite(num) || num <= 0) return { bytes: null, label: 'unlimited' };
+
+  if (unit === 'TB' || unit === 'T') return { bytes: Math.round(num * 1024 * 1024 * 1024 * 1024), label: `${num}TB` };
+  if (unit === 'GB' || unit === 'G') return { bytes: Math.round(num * 1024 * 1024 * 1024), label: `${num}GB` };
+  if (unit === 'MB' || unit === 'M') return { bytes: Math.round(num * 1024 * 1024), label: `${num}MB` };
+  if (unit === 'KB' || unit === 'K') return { bytes: Math.round(num * 1024), label: `${num}KB` };
+  if (unit === 'B') {
+    // Guard against accidental tiny byte caps (e.g. "3B" when admin meant 3GB)
+    if (num < 1024 * 1024) return { bytes: Math.round(num * 1024 * 1024 * 1024), label: `${num}GB` };
+    return { bytes: Math.round(num), label: `${Math.round(num / (1024 * 1024))}MB` };
+  }
+
+  // Bare number with no unit (e.g. "3", "5", "10", "21"): default small numbers to GB
+  // so admins typing "3" never accidentally create unusable 3-byte vouchers.
+  if (num <= 1024) return { bytes: Math.round(num * 1024 * 1024 * 1024), label: `${num}GB` };
+  if (num < 1024 * 1024) return { bytes: Math.round(num * 1024 * 1024), label: `${num}MB` };
+  return { bytes: Math.round(num), label: `${Math.round(num / (1024 * 1024))}MB` };
+}
+
+function parseDataLimitToBytes(limit) {
+  return parseDataLimit(limit).bytes;
 }
 
 /**
@@ -160,8 +191,10 @@ export async function POST(request) {
     };
     const expiryLabel = expiryLabels[expiry_type] || expiry_type;
 
-    // Parse bytes quota for RouterOS limit-bytes-total
-    const limitBytesTotal = parseDataLimitToBytes(data_limit);
+    // Parse bytes quota for RouterOS limit-bytes-total (bare numbers like "3" normalize to "3GB")
+    const parsedDataLimit = parseDataLimit(data_limit);
+    const limitBytesTotal = parsedDataLimit.bytes;
+    const normalizedDataLimit = parsedDataLimit.label;
 
     // Check global hotspot settings for sharing and expiry mode
     let effectiveDevices = Number(devices) || 1;
@@ -241,7 +274,7 @@ export async function POST(request) {
     for (let i = 0; i < count; i++) {
       const code = generateCode();
       const serialNum = i + 1;
-      const cleanDataLabel = data_limit && data_limit !== 'unlimited' ? ` • ${data_limit}` : '';
+      const cleanDataLabel = normalizedDataLimit && normalizedDataLimit !== 'unlimited' ? ` • ${normalizedDataLimit}` : '';
 
       try {
         const routerResult = await createOrQueueHotspotUser({
@@ -273,7 +306,7 @@ export async function POST(request) {
             expires_at: null,
             status: 'active',
             batch_id: batchId,
-            data_limit: data_limit || 'unlimited',
+            data_limit: normalizedDataLimit || 'unlimited',
             serial_number: serialNum,
             last_router_id: router_id || null,
             origin_location_id: effectiveLocationId || null,
@@ -296,7 +329,7 @@ export async function POST(request) {
           target_router_id: router_id,
           profile: routerResult.profile,
           expiry: expiryLabel,
-          data_limit: data_limit || 'Unlimited',
+          data_limit: normalizedDataLimit === 'unlimited' ? 'Unlimited' : normalizedDataLimit,
           price: Number(price),
           batch_id: batchId,
           qr_url: qrUrl,
@@ -356,7 +389,7 @@ export async function POST(request) {
       expiry_label: expiryLabel,
       limit_uptime: limitUptime,
       expiry_policy: 'first_login',
-      data_limit: data_limit || 'Unlimited',
+      data_limit: normalizedDataLimit === 'unlimited' ? 'Unlimited' : normalizedDataLimit,
       hotspot_url: hotspotUrl,
     }, { status: results.length > 0 ? 200 : 502 });
   } catch (error) {

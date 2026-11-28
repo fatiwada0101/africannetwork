@@ -181,6 +181,8 @@ export async function POST(request) {
           shared_users: planDevices,
           rate_limit: rateLimit,
           expiry_mode: hotspotSettings.expiry_mode || 'elapsed',
+          routerId: body.router_id || undefined,
+          broadcastOnlineRouters: !body.router_id,
         });
       } catch (routerErr) {
         const { data: claimedRows, error: claimErr } = await supabaseAdmin.rpc('claim_fallback_voucher', {

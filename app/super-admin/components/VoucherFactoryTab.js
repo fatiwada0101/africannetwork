@@ -701,6 +701,7 @@ export default function VoucherFactoryTab({
                         <option value="500MB">500 MB</option>
                         <option value="1GB">1 GB</option>
                         <option value="2GB">2 GB</option>
+                        <option value="3GB">3 GB</option>
                         <option value="5GB">5 GB</option>
                         <option value="10GB">10 GB</option>
                         <option value="20GB">20 GB</option>
@@ -714,7 +715,7 @@ export default function VoucherFactoryTab({
                         <input
                           value={voucherGen.custom_data_limit}
                           onChange={e => setVoucherGen({ ...voucherGen, custom_data_limit: e.target.value })}
-                          placeholder="e.g. 750MB, 1.5GB, 15GB"
+                          placeholder="e.g. 3GB, 750MB, 15GB (numbers default to GB)"
                         />
                       </div>
                     )}

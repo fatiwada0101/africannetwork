@@ -384,3 +384,52 @@ test('sweep script filters disabled/unused stock in native RouterOS C and instal
   assert.ok(writes.some(w => w.path === '/system/script/*s1' && w.method === 'PATCH'), 'outdated sweep script must be upgraded');
   assert.ok(writes.some(w => w.path === '/system/script/run' && w.method === 'POST'), 'upgraded sweep script must be verified once via /system/script/run');
 });
+
+test('voucher factory data-limit parser never turns bare numbers like "3" into 3 bytes and online purchases broadcast to online routers', async () => {
+  const schemas = await load('lib/schemas.js', { z }, ['validateBody', 'voucherGenerateSchema']);
+  let inserted, provisioned;
+  const query = {
+    select() { return this; }, eq() { return this; }, limit() { return Promise.resolve({ data: [], error: null }); },
+    maybeSingle() { return Promise.resolve({ data: { value: { expiry_mode: 'elapsed' } } }); },
+    insert(value) { inserted = value; return this; },
+    single() { return Promise.resolve({ data: { id: 'saved' } }); },
+  };
+  const { POST } = await load('app/api/mikrotik/generate-vouchers/route.js', {
+    ...schemas, durationSeconds, NextResponse: { json: (v, o) => Response.json(v, o) },
+    validateAdminAuth: async () => true, supabaseAdmin: { from: () => query },
+    createOrQueueHotspotUser: async opts => { provisioned = opts; return { routerId: '*test', profile: 'factory' }; },
+    deleteHotspotUser: async () => {},
+  }, ['POST']);
+
+  for (const [input, expectedBytes, expectedLabel] of [
+    ['3', 3 * 1024 * 1024 * 1024, '3GB'],
+    ['3G', 3 * 1024 * 1024 * 1024, '3GB'],
+    ['3GB', 3 * 1024 * 1024 * 1024, '3GB'],
+    ['500M', 500 * 1024 * 1024, '500MB'],
+    ['1.5GB', Math.round(1.5 * 1024 * 1024 * 1024), '1.5GB'],
+    ['unlimited', null, 'unlimited'],
+  ]) {
+    const res = await POST(new Request('https://example.test/api/mikrotik/generate-vouchers', {
+      method: 'POST',
+      body: JSON.stringify({ quantity: 1, expiry_type: 'daily', data_limit: input }),
+    }));
+    assert.equal(res.status, 200);
+    assert.equal(provisioned.limit_bytes_total, expectedBytes, `data_limit="${input}" must map to ${expectedBytes} bytes`);
+    assert.equal(inserted.data_limit, expectedLabel, `data_limit="${input}" must normalize to "${expectedLabel}"`);
+  }
+
+  // Online purchase flows must broadcast across online routers when router_id is omitted
+  const [mikrotikSrc, purchaseSrc, guestSrc, flwSrc, monnifySrc] = await Promise.all([
+    read('lib/mikrotik.js'),
+    read('app/api/purchase/route.js'),
+    read('app/api/guest-wallet/purchase/route.js'),
+    read('lib/flutterwave-fulfill.js'),
+    read('lib/monnify.js'),
+  ]);
+  assert.ok(mikrotikSrc.includes('new Date(a.created_at || 0) - new Date(b.created_at || 0)'), 'default router sort must be deterministic oldest-first, not volatile last_seen_at');
+  assert.ok(mikrotikSrc.includes('opts.broadcastOnlineRouters'), 'createOrQueueHotspotUser must support broadcasting portal purchases across online routers');
+  assert.ok(purchaseSrc.includes('broadcastOnlineRouters:'));
+  assert.ok(guestSrc.includes('broadcastOnlineRouters:'));
+  assert.ok(flwSrc.includes('broadcastOnlineRouters: true'));
+  assert.ok(monnifySrc.includes('broadcastOnlineRouters: true'));
+});
