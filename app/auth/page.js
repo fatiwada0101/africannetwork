@@ -54,6 +54,7 @@ export default function AuthPage() {
     if (params.get('return') === 'operators') {
       setOwnerAuth(true);
       if (params.get('mode') === 'signup') setIsLogin(false);
+      if (params.get('mode') === 'reset') setForgotMode(true);
     }
   }, []);
 

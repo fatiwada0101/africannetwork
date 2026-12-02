@@ -8,6 +8,7 @@ import { PlatformFooter, PlatformHeader } from '../components/PlatformShell';
 import RouterModelPicker from '../components/RouterModelPicker';
 import MarketCheckoutSettings from '../components/MarketCheckoutSettings';
 import MarketSettlement from '../components/MarketSettlement';
+import OperatorAccountForm from './OperatorAccountForm';
 import { marketCities, monthlyFee, operatorBilling, operatorRegistration } from '../components/operatorRegistration';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -146,7 +147,7 @@ export default function OperatorPage() {
             <p>{dashboard ? 'Track verification, pay your subscription, and manage voucher sales for your routers.' : 'Create your own password, verify your email, and register your router for review.'}</p>
             <div className="an-actions">
               {user ? <Link className="an-button an-button-primary" href={dashboard ? '/operators#registration' : '/operators/dashboard'}>{dashboard ? 'Register another router' : 'Open owner dashboard'}</Link> : !loading && <>
-                <Link className="an-button an-button-primary" href="/auth?return=operators&mode=signup">Create account and password</Link>
+                <Link className="an-button an-button-primary" href={dashboard ? '/operators#registration' : '#registration'}>Create account and password</Link>
                 <Link className="an-button an-button-secondary" href="/auth?return=operators">Owner sign in</Link>
               </>}
             </div>
@@ -158,19 +159,21 @@ export default function OperatorPage() {
           <aside className="an-workspace-menu an-card">
             <p className="an-eyebrow">Workspace</p>
             <nav aria-label="Operator sections">
-              {sections.map(({ href, name, icon: Icon }) => <Link key={href} href={href === '#subscription' ? '/operators/dashboard#subscription' : `/operators${href}`}><Icon size={18} /> {name}</Link>)}
+              {sections.filter(({ href }) => user || href !== '#marketplace').map(({ href, name, icon: Icon }) => <Link key={href} href={href === '#subscription' ? '/operators/dashboard#subscription' : `/operators${href}`}><Icon size={18} /> {name}</Link>)}
               <Link href="/reseller"><ArrowUpRightIcon size={18} /> Reseller portal</Link>
               <Link href="/docs"><ArrowUpRightIcon size={18} /> Developer API</Link>
             </nav>
           </aside>
 
           <div className="an-workspace-form">
-          {!dashboard && <form className="an-workspace-form" onSubmit={submitRegistration}>
+          {!dashboard && !user && <OperatorAccountForm loading={loading} onAccountCreated={() => setNotice('Account created. You can now submit your router registration.')} />}
+          {!dashboard && user && <form className="an-workspace-form" onSubmit={submitRegistration}>
             <section className="an-card an-form-card" id="registration" aria-labelledby="register-title">
               <div className="an-card-heading">
                 <span className="an-icon-tile"><NetworkIcon size={22} /></span>
                 <div><h2 id="register-title">Register your network</h2><p>Add your business and MikroTik device details.</p></div>
               </div>
+              <p>Signed in as <strong>{user.email}</strong>. <Link className="an-text-link" href="/auth/reset-password?return=operators">Set or change your account password</Link>.</p>
               <fieldset className="an-fields">
                 <legend>Business details</legend>
                 <label>Business name<input {...inputProps('businessName')} autoComplete="organization" maxLength={100} required /></label>
@@ -218,9 +221,8 @@ export default function OperatorPage() {
               )}
             </section>
 
-            {user ? <button className="an-button an-button-primary" disabled={busy || !user.email_confirmed_at}>Submit router registration</button>
-              : !loading && <Link href="/auth?return=operators&mode=signup" className="an-button an-button-primary">Create an operator account</Link>}
-            {user && !user.email_confirmed_at && <p className="an-note">Confirm your email before submitting the router registration.</p>}
+            <button className="an-button an-button-primary" disabled={busy || !user.email_confirmed_at}>Submit router registration</button>
+            {!user.email_confirmed_at && <p className="an-note">Confirm your email before submitting the router registration.</p>}
           </form>}
             {notice && <p role="status" className="an-form-status">{notice}</p>}
             {current && !dashboard && <Link className="an-button an-button-secondary" href="/operators/dashboard">Open owner dashboard</Link>}
