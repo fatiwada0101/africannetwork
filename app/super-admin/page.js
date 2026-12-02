@@ -2516,6 +2516,7 @@ export default function SuperAdminPage() {
         {/* ═══ TAB: PAYMENT GATEWAY ═══ */}
         {activeTab === 'payments' && (
           <PaymentGatewayTab
+            adminHeaders={adminHeaders}
             activeGateway={activeGateway}
             setActiveGateway={setActiveGateway}
             saveActiveGateway={saveActiveGateway}

@@ -4,6 +4,11 @@ import { supabaseAdmin } from '@/lib/supabase-server.js';
 const accepted = () => Response.json({ status: true, message: 'successful' });
 const unavailable = () => Response.json({ status: false, message: 'Payment verification unavailable' }, { status: 503 });
 
+// BillStack's dashboard uses a GET request to check the registered URL.
+export function GET() {
+  return new Response(null, { status: billstackSecret() ? 200 : 503, headers: { 'Cache-Control': 'no-store' } });
+}
+
 export async function POST(request) {
   const secret = billstackSecret();
   if (!secret) return unavailable();
