@@ -5,6 +5,8 @@ import { operatorBilling, operatorRegistration } from '@/app/components/operator
 import { operatorFlutterwaveKey, operatorPaymentCallback, operatorPaymentFields, operatorReferencePrefix, settleFlutterwaveOperatorPayment, verifyOperatorFlutterwave } from '@/lib/operator-billing.js';
 import { billstackBank, billstackCustomer, billstackCustomerFromName, billstackSecret, normalizeBillstackPhone } from '@/lib/billstack.js';
 import { marketBillstackBankFields, saveBillstackAccount } from '@/lib/market-billstack.js';
+import { operatorConnectionScript } from '@/lib/operator-router-connection.js';
+import { generateBootstrapToken, hashBootstrapToken, resolvePublicBaseUrl } from '@/lib/zero-touch-onboarding.js';
 
 const registrationFields = 'id,country,details,opted_in,verified_at,paid_until,created_at';
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -25,14 +27,15 @@ export async function GET(request) {
   const user = await validateUserAuth(request);
   if (!user) return userUnauthorizedResponse();
   const { data, error } = await supabaseAdmin.from('operator_registrations')
-    .select(`${registrationFields},operator_payments(${operatorPaymentFields},bank_account:market_billstack_accounts(${marketBillstackBankFields}),operator_billstack_transfers(disposition)),market_offers(title,price,enabled)`)
+    .select(`${registrationFields},connection_key_hash,router:routers(status,last_seen_at,onboarding_status),operator_payments(${operatorPaymentFields},bank_account:market_billstack_accounts(${marketBillstackBankFields}),operator_billstack_transfers(disposition)),market_offers(title,price,enabled)`)
     .eq('user_id', user.id).order('created_at', { ascending: false });
   if (error) return reply({ error: 'Could not load registrations.' }, 503);
   const methods = [];
   if (billstackEnabled()) methods.push('billstack');
   if (operatorPaymentCallback() && await operatorFlutterwaveKey()) methods.push('flutterwave');
   const billingContact = methods.includes('billstack') ? await operatorContact(user).catch(() => null) : null;
-  return reply({ registrations: data, methods, billingContact });
+  const registrations = data.map(({ connection_key_hash, ...row }) => ({ ...row, connectionPrepared: Boolean(connection_key_hash) }));
+  return reply({ registrations, methods, billingContact });
 }
 
 export async function POST(request) {
@@ -48,6 +51,20 @@ export async function POST(request) {
       const { error } = await supabaseAdmin.from('profiles').upsert({ id: user.id, full_name: fullName, phone: customer.phone }, { onConflict: 'id' });
       if (error) throw error;
       return reply({ billingContact: { fullName, phone: customer.phone, ready: true } });
+    }
+    if (body.action === 'prepare-router-connection') {
+      if (!uuid.test(body.id || '')) return reply({ error: 'Choose one of your registered routers.' }, 400);
+      const key = generateBootstrapToken();
+      const host = new URL(request.url).hostname;
+      const base = ['africannetwork.com.ng', 'www.africannetwork.com.ng'].includes(host)
+        ? 'https://www.africannetwork.com.ng'
+        : resolvePublicBaseUrl(request);
+      const script = operatorConnectionScript(base, key);
+      const { data, error } = await supabaseAdmin.rpc('prepare_operator_connection', {
+        p_owner: user.id, p_registration: body.id, p_hash: hashBootstrapToken(key),
+      });
+      if (error) throw error;
+      return data ? reply({ script }) : reply({ error: 'Self-service connection is unavailable for this registration.' }, 409);
     }
     if (body.action === 'register') {
       let input;

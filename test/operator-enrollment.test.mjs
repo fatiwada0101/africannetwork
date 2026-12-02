@@ -4,6 +4,18 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import { timingSafeEqual } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
+import { operatorConnectionScript } from '../lib/operator-router-connection.js';
+
+test('owner setup sends a private key over verified HTTPS', () => {
+  const key = 'a'.repeat(64);
+  const command = operatorConnectionScript('https://www.africannetwork.com.ng', key);
+  assert.match(command, /https:\/\/www\.africannetwork\.com\.ng\/api\/onboarding\/operator-heartbeat/);
+  assert.match(command, new RegExp(`X-Operator-Router-Key:${key}`));
+  assert.match(command, /check-certificate=yes/);
+  assert.match(command, /interval=2m/);
+  assert.throws(() => operatorConnectionScript('http://localhost', key), /requires an HTTPS/);
+  assert.throws(() => operatorConnectionScript('https://localhost', 'invalid'), /Invalid router connection key/);
+});
 
 test('operator registration, verification, and settlement preserve payment and router ownership', async () => {
   const db = new PGlite();
@@ -18,7 +30,8 @@ test('operator registration, verification, and settlement preserve payment and r
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(), onboarding_status text DEFAULT 'pending',
         wg_public_key text, is_active boolean DEFAULT true, status text DEFAULT 'offline',
         last_seen_at timestamptz, subscription_status text, subscription_expires_at timestamptz,
-        subscription_fee numeric, updated_at timestamptz
+        subscription_fee numeric, updated_at timestamptz, owner_id uuid, name text, identity text,
+        model text, connection_mode text, polling_secret text
       );
     `);
     await db.exec(await readFile(new URL('../supabase/migrations/20261130000001_operator_enrollment.sql', import.meta.url), 'utf8'));
@@ -93,10 +106,42 @@ test('operator registration, verification, and settlement preserve payment and r
       FROM routers r JOIN operator_registrations o ON o.router_id=r.id WHERE o.id=$1 AND r.subscription_expires_at=o.paid_until`, [prepaid.id]);
     assert.equal(active.starts_on_verification, true);
     assert.equal((await link(prepaid, prepaidRouter)).linked, false);
+
+    await db.exec(await readFile(new URL('../supabase/migrations/20261130000008_operator_self_service_connection.sql', import.meta.url), 'utf8'));
+    const ownerRegistration = await one(`INSERT INTO operator_registrations(user_id,country,details)
+      VALUES ($1,'NG','{"routerName":"Self-service router","deviceAddress":"192.168.88.3","model":"hAP ax3"}') RETURNING id`, [prepaidOwner.id]);
+    const ownerPayment = await one(`INSERT INTO operator_payments(registration_id,reference,method,currency,amount)
+      VALUES ($1,'SELF-SERVICE','billstack','NGN',9900) RETURNING id`, [ownerRegistration.id]);
+    await db.query(`INSERT INTO market_billstack_accounts(operator_payment_id,account_reference,account_number,account_name,bank_name)
+      VALUES ($1,'R-OWNER','2123456789','Operator test','9PSB')`, [ownerPayment.id]);
+    assert.equal((await one(`SELECT apply_billstack_operator_transfer('R-OWNER','2123456789','owner-exact',990000) AS result`)).result, 'applied');
+    const key = 'a'.repeat(64);
+    const prepare = (owner, registration, hash = key) => one('SELECT prepare_operator_connection($1,$2,$3) AS ok', [owner.id, registration.id, hash]);
+    const heartbeat = hash => one('SELECT record_operator_router_heartbeat($1) AS ok', [hash]);
+    assert.equal((await prepare(user, ownerRegistration)).ok, false);
+    assert.equal((await prepare(user, ng)).ok, false);
+    assert.equal((await heartbeat(key)).ok, false);
+    assert.equal((await prepare(prepaidOwner, ownerRegistration)).ok, true);
+    assert.equal((await one('SELECT router_id FROM operator_registrations WHERE id=$1', [ownerRegistration.id])).router_id, null);
+    assert.equal((await heartbeat(key)).ok, true);
+    const ownDevice = () => one(`SELECT r.id, r.owner_id, r.model, r.status, r.connection_mode, r.polling_secret,
+      o.paid_until, r.subscription_expires_at = o.verified_at + interval '30 days' AND o.paid_until = r.subscription_expires_at AS activated
+      FROM operator_registrations o JOIN routers r ON r.id = o.router_id WHERE o.id = $1`, [ownerRegistration.id]);
+    const device = await ownDevice();
+    assert.deepEqual([device.owner_id, device.model, device.status, device.connection_mode, device.polling_secret, device.activated],
+      [prepaidOwner.id, 'hAP ax3', 'online', 'polling', null, true]);
+    const replacement = 'b'.repeat(64);
+    assert.equal((await prepare(prepaidOwner, ownerRegistration, replacement)).ok, true);
+    assert.equal((await heartbeat(key)).ok, false);
+    assert.equal((await heartbeat(replacement)).ok, true);
+    assert.deepEqual(await ownDevice(), device);
+    assert.equal((await one('SELECT count(*)::int AS count FROM routers WHERE owner_id=$1', [prepaidOwner.id])).count, 1);
     await db.exec('SET ROLE authenticated');
     await assert.rejects(() => db.query('SELECT * FROM operator_registrations'), /permission denied/);
     await assert.rejects(() => settle(transfer.id, 'mynita'), /permission denied/);
     await assert.rejects(() => apply('0123456789', 'unauthorized', 990000), /permission denied/);
+    await assert.rejects(() => prepare(prepaidOwner, ownerRegistration), /permission denied/);
+    await assert.rejects(() => heartbeat(replacement), /permission denied/);
   } finally {
     await db.close();
   }

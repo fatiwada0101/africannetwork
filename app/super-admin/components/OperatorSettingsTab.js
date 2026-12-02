@@ -66,7 +66,7 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
       </section>
       <section className="an-card an-form-card">
         <div className="an-admin-queue-heading"><h2>Operator registrations</h2>{!loading && !error && <span className="an-tag">{count} total</span>}</div>
-        <p>Onboard a device in Locations &amp; Fleet. Compare its identity with the registration before linking it.</p>
+        <p>Owners can connect from their dashboard. To link a staff-managed device, compare its identity with the registration in Locations &amp; Fleet.</p>
         <div className="an-actions">
           <button type="button" className="an-button an-button-secondary" onClick={() => navigate('locations')}>Open Locations &amp; Fleet</button>
           <button type="button" className="an-button an-button-secondary" onClick={() => setRefresh(value => value + 1)}>Refresh registrations</button>
@@ -85,6 +85,8 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
         {!loading && !error && !registrations.length && <p className="an-empty">No registrations on this page.</p>}
         {!loading && registrations.map(registration => {
           const pending = registration.operator_payments?.find(payment => payment.status === 'pending');
+          const latestPaid = registration.operator_payments?.filter(payment => payment.status === 'paid')
+            .sort((first, second) => Date.parse(second.settled_at) - Date.parse(first.settled_at))[0];
           const linkedRouter = routers.find(router => router.id === registration.router_id);
           const paid = Date.parse(registration.paid_until) > Date.now();
           const prepaid = !registration.verified_at && registration.operator_payments?.some(payment => payment.method === 'billstack' && payment.status === 'paid');
@@ -102,12 +104,13 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
                 <label>Onboarded router
                   <select value={selectedRouters[registration.id] || ''} onChange={event => setSelectedRouters(current => ({ ...current, [registration.id]: event.target.value }))}>
                     <option value="">Select the matched device</option>
-                    {routers.filter(router => router.status === 'online').map(router => <option key={router.id} value={router.id}>{router.name} {router.identity && `(${router.identity})`}</option>)}
+                    {routers.filter(router => router.status === 'online' && router.onboarding_status === 'active').map(router => <option key={router.id} value={router.id}>{router.name} {router.identity && `(${router.identity})`}</option>)}
                   </select>
                 </label>
                 <button type="button" className="an-button an-button-primary" disabled={busy || !selectedRouters[registration.id]}
                   onClick={() => apply('verify-router', registration.id, selectedRouters[registration.id])}>Link verified router</button>
               </>}
+              {latestPaid && <p>Latest confirmed payment <strong>{monthlyFee(registration.country, latestPaid.amount)}</strong> · {latestPaid.reference} · {new Date(latestPaid.settled_at).toLocaleDateString()}</p>}
               {pending && (pending.method === 'billstack' || pending.method === 'flutterwave' ? <p>Awaiting {pending.method === 'billstack' ? 'BillStack' : 'Flutterwave'} confirmation for {pending.reference}.</p> : (
                 <div className="an-manual-review">
                   <p>Verify {monthlyFee('NE', pending.amount)} in the {pending.method === 'mynita' ? 'MyNITA' : 'Amanata'} statement for reference <strong>{pending.transfer_reference}</strong>.</p>
