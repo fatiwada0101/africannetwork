@@ -1,0 +1,59 @@
+'use client';
+
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
+import { useAuth } from '../context/AuthContext';
+import { WifiIcon } from './Icons';
+
+const navigation = [
+  { href: '/', label: 'Overview' },
+  { href: '/market', label: 'Voucher market' },
+  { href: '/operators', label: 'For operators' },
+];
+
+export function PlatformWordmark() {
+  return (
+    <span className="an-wordmark">
+      <span className="an-wordmark-icon" aria-hidden="true"><WifiIcon size={19} /></span>
+      <span>african<strong>network</strong></span>
+    </span>
+  );
+}
+
+export function PlatformHeader() {
+  const pathname = usePathname();
+  const { user } = useAuth();
+
+  return (
+    <header className="an-site-header">
+      <div className="an-container an-header-inner">
+        <Link href="/" aria-label="African Network home"><PlatformWordmark /></Link>
+        <nav className="an-site-nav" aria-label="Main navigation">
+          {navigation.map(({ href, label }) => (
+            <Link key={href} href={href} aria-current={(pathname === href || (href === '/' && pathname === '/landing')) ? 'page' : undefined}>{label}</Link>
+          ))}
+        </nav>
+        <Link className="an-button an-button-secondary an-header-account" href={user ? '/dashboard' : '/auth'}>
+          {user ? 'Dashboard' : 'Sign in'}
+        </Link>
+      </div>
+    </header>
+  );
+}
+
+export function PlatformFooter() {
+  return (
+    <footer className="an-site-footer">
+      <div className="an-container an-footer-inner">
+        <Link href="/"><PlatformWordmark /></Link>
+        <nav aria-label="Footer navigation">
+          <Link href="/market">Voucher market</Link>
+          <Link href="/vouchers">My vouchers</Link>
+          <Link href="/reseller">Reseller portal</Link>
+          <Link href="/docs">API docs</Link>
+          <a href="mailto:Aabaxzsulyman@gmail.com">Support</a>
+        </nav>
+      </div>
+    </footer>
+  );
+}

@@ -158,7 +158,7 @@ export default function PaymentGatewayTab({
           </label>
 
           {flutterwaveForm.pass_fee_to_customer ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', padding: '10px 14px', borderRadius: '12px', background: 'rgba(0, 136, 255, 0.08)', border: '1px solid rgba(0, 136, 255, 0.25)', fontSize: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', padding: '10px 14px', borderRadius: '12px', background: 'rgba(23, 107, 80, 0.08)', border: '1px solid rgba(23, 107, 80, 0.25)', fontSize: '12px' }}>
               <span style={{ fontWeight: 700 }}>Gateway Fee % (incl. 7.5% VAT):</span>
               <input
                 type="number"
@@ -167,7 +167,7 @@ export default function PaymentGatewayTab({
                 step="0.05"
                 value={flutterwaveForm.fee_percent ?? 2.15}
                 onChange={e => setFlutterwaveForm({ ...flutterwaveForm, fee_percent: parseFloat(e.target.value) || 0 })}
-                style={{ width: '90px', padding: '6px 10px', borderRadius: '8px', border: '1px solid rgba(0,136,255,0.35)', fontWeight: 700 }}
+                style={{ width: '90px', padding: '6px 10px', borderRadius: '8px', border: '1px solid rgba(23, 107, 80,0.35)', fontWeight: 700 }}
               />
               <span style={{ opacity: 0.8 }}>
                 Example: ₦100 plan → customer pays ₦{100 + Math.min(Math.ceil(100 / (1 - Math.min(10, Math.max(0, Number(flutterwaveForm.fee_percent ?? 2.15))) / 100)) - 100, 2150)} and receives full ₦100 pass/wallet credit.

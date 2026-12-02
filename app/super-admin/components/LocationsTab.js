@@ -628,7 +628,7 @@ export default function LocationsTab({
               MikroTik Fleet Inventory
             </h3>
             <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: '#A1A1AA' }}>
-              Manage routers across your network. Click <strong style={{ color: '#34A853' }}>⚡ Test</strong> to check REST API responsiveness or <strong style={{ color: '#60A5FA' }}>🎯 Target</strong> to select for operations.
+              Manage routers across your network. Click <strong style={{ color: '#34A853' }}>⚡ Test</strong> to check REST API responsiveness or <strong style={{ color: '#91C1A3' }}>🎯 Target</strong> to select for operations.
             </p>
           </div>
           <span style={{ fontSize: '12px', fontWeight: 700, padding: '4px 12px', borderRadius: '8px', background: 'rgba(255, 255, 255, 0.08)', color: '#E4E4E7', border: '1px solid rgba(255, 255, 255, 0.12)' }}>
@@ -695,7 +695,7 @@ export default function LocationsTab({
                         <code
                           style={{
                             background: 'rgba(255, 255, 255, 0.08)',
-                            color: '#60A5FA',
+                            color: '#91C1A3',
                             padding: '3px 8px',
                             borderRadius: '6px',
                             fontSize: '12px',
@@ -718,7 +718,7 @@ export default function LocationsTab({
                             fontWeight: 700,
                             textTransform: 'uppercase',
                             background: r.connection_mode === 'direct' ? 'rgba(59, 130, 246, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                            color: r.connection_mode === 'direct' ? '#60A5FA' : '#FBBF24',
+                            color: r.connection_mode === 'direct' ? '#91C1A3' : '#FBBF24',
                             border: r.connection_mode === 'direct' ? '1px solid rgba(59, 130, 246, 0.3)' : '1px solid rgba(245, 158, 11, 0.3)',
                           }}
                         >
@@ -726,7 +726,7 @@ export default function LocationsTab({
                         </span>
                       </td>
                       <td style={{ padding: '14px', verticalAlign: 'middle' }}>
-                        <span style={{ color: '#93C5FD', fontFamily: 'monospace', fontSize: '12.5px', fontWeight: 600 }}>
+                        <span style={{ color: '#A9D4B2', fontFamily: 'monospace', fontSize: '12.5px', fontWeight: 600 }}>
                           {r.connection_mode === 'direct' ? `${r.ip_address}:${r.port}` : <span style={{ color: '#9CA3AF' }}>Polling Agent</span>}
                         </span>
                       </td>
@@ -791,7 +791,7 @@ export default function LocationsTab({
                             onClick={() => handleDownloadRouterScript(r)}
                             style={{
                               background: 'rgba(59, 130, 246, 0.15)',
-                              color: '#60A5FA',
+                              color: '#91C1A3',
                               borderColor: 'rgba(59, 130, 246, 0.35)',
                               fontWeight: 700,
                               cursor: 'pointer',

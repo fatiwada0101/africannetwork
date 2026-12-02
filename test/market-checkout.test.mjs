@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+
+test('market settings and voucher reservations are isolated by owner, offer and buyer', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE ROLE anon;
+      CREATE ROLE authenticated;
+      CREATE ROLE service_role BYPASSRLS;
+      CREATE SCHEMA auth;
+      CREATE TABLE auth.users(id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+      CREATE TABLE routers(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), is_active boolean DEFAULT true);
+      CREATE TABLE operator_registrations(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid,
+        country text, details jsonb, opted_in boolean DEFAULT false, verified_at timestamptz, paid_until timestamptz, router_id uuid);
+    `);
+    await db.exec(await readFile(new URL('../supabase/migrations/20261130000002_market_checkout.sql', import.meta.url), 'utf8'));
+    const one = async (sql, args = []) => (await db.query(sql, args)).rows[0];
+    const owner = (await one('INSERT INTO auth.users DEFAULT VALUES RETURNING id')).id;
+    const buyer = (await one('INSERT INTO auth.users DEFAULT VALUES RETURNING id')).id;
+    const buyerTwo = (await one('INSERT INTO auth.users DEFAULT VALUES RETURNING id')).id;
+    const enroll = async (name, city) => {
+      const router = await one('INSERT INTO routers DEFAULT VALUES RETURNING id');
+      return (await one(`INSERT INTO operator_registrations(user_id,country,details,verified_at,paid_until,router_id)
+        VALUES ($1,'NG',jsonb_build_object('businessName',$2::text,'city',$3::text,'email','private@test.invalid'),now(),now()+interval '1 day',$4) RETURNING id`,
+      [owner, name, city, router.id])).id;
+    };
+    const first = await enroll('Network One', 'Lagos');
+    const second = await enroll('Network Two', 'Kano');
+    const save = (seller, id, enabled, stock) => one('SELECT save_market_offer($1,$2,$3,500,$4,$5) AS saved', [seller,id,'Day pass',enabled,stock]);
+    const list = async (city = '') => (await db.query("SELECT * FROM list_market_offers('NG',$1)", [city])).rows;
+    const reserve = (customer, offer, reference, expected = 500) => one('SELECT reserve_market_voucher($1,$2,$3,$4) AS price', [customer,offer,reference,expected]);
+    assert.equal((await save(buyer,first,true,['NOPE'])).saved,false);
+    assert.equal((await save(owner,first,false,['STOCK_A'])).saved,true);
+    assert.equal((await list()).length,0);
+    await save(owner,first,true,[]);
+    await save(owner,second,true,['STOCK_B']);
+    const offers = await list('lagos');
+    assert.equal(offers.length,1);
+    assert.equal(offers[0].network,'Network One');
+    assert.equal(offers[0].email,undefined);
+    assert.equal(offers[0].code,undefined);
+    assert.equal((await reserve(owner,first,'AN-MKT-self')).price,null);
+    assert.equal((await reserve(buyer,first,'AN-MKT-wrong-price',499)).price,null);
+    assert.equal((await reserve(buyer,first,'AN-MKT-first')).price,500);
+    assert.equal((await reserve(buyerTwo,first,'AN-MKT-out-of-stock')).price,null);
+    await assert.rejects(() => reserve(buyer,second,'AN-MKT-duplicate-pending'), /duplicate key/);
+    assert.equal((await reserve(buyerTwo,second,'AN-MKT-second')).price,500);
+    const result = await one("SELECT code FROM market_orders o JOIN market_voucher_stock v ON v.id=o.voucher_id WHERE o.reference='AN-MKT-second'");
+    assert.equal(result.code,'STOCK_B');
+    await save(owner,second,false,['STOCK_C']);
+    assert.equal((await list()).length,0);
+    await db.exec('SET ROLE authenticated');
+    await assert.rejects(() => db.query('SELECT * FROM market_voucher_stock'), /permission denied/);
+    await assert.rejects(() => list(), /permission denied/);
+  } finally {
+    await db.close();
+  }
+});
+
+test('guest market sales and payout balances stay isolated by router and payment method', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE ROLE anon;
+      CREATE ROLE authenticated;
+      CREATE ROLE service_role BYPASSRLS;
+      CREATE SCHEMA auth;
+      CREATE TABLE auth.users(id uuid PRIMARY KEY DEFAULT gen_random_uuid());
+      CREATE TABLE routers(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), is_active boolean DEFAULT true);
+      CREATE TABLE operator_registrations(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid,
+        country text, details jsonb, opted_in boolean DEFAULT false, verified_at timestamptz, paid_until timestamptz, router_id uuid);
+      CREATE TABLE operator_payments(transfer_reference text, method text, status text);
+      INSERT INTO operator_payments VALUES ('old-ref','amanata','paid'), ('next-ref','amanata','pending');
+    `);
+    for (const name of ['20261130000002_market_checkout.sql', '20261130000003_market_guest_settlement.sql']) {
+      await db.exec(await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), 'utf8'));
+    }
+    const one = async (sql, args = []) => (await db.query(sql, args)).rows[0];
+    const owner = (await one('INSERT INTO auth.users DEFAULT VALUES RETURNING id')).id;
+    const outsider = (await one('INSERT INTO auth.users DEFAULT VALUES RETURNING id')).id;
+    async function enroll(country, price, codes) {
+      const router = (await one('INSERT INTO routers DEFAULT VALUES RETURNING id')).id;
+      const { id } = await one(`INSERT INTO operator_registrations(user_id,country,details,verified_at,paid_until,router_id)
+        VALUES ($1,$2,'{"businessName":"Test network","city":"Test city"}',now(),now()+interval '1 day',$3) RETURNING id`, [owner,country,router]);
+      assert.equal((await one("SELECT save_market_offer($1,$2,'Day pass',$3,true,$4) AS enabled", [owner,id,price,codes])).enabled, true);
+      return id;
+    }
+    const ng = await enroll('NG', 500, ['NG_CODE']);
+    const ne = await enroll('NE', 750, ['NE_CODE_ONE','NE_CODE_TWO']);
+    assert.equal((await one("SELECT currency FROM list_market_offers('NE','')")).currency, 'XOF');
+    const guest = 'a'.repeat(64);
+    const reserve = async (token, offer, ref, price, country) => (await one('SELECT reserve_guest_market_voucher($1,$2,$3,$4,$5) AS amount', [token,offer,ref,price,country])).amount;
+    assert.equal(await reserve(guest, ne, 'MISMATCH', 750, 'NG'), null);
+    assert.equal(await reserve(guest, ne, 'AN-MKT-ne', 750, 'NE'), 750);
+    await assert.rejects(() => reserve(guest, ng, 'AN-MKT-duplicate', 500, 'NG'), /market_guest_pending/);
+    const updateTransfer = (ref) => db.query("UPDATE market_orders SET transfer_reference=$1 WHERE reference='AN-MKT-ne'", [ref]);
+    const confirm = () => db.query("UPDATE market_orders SET status='paid' WHERE reference='AN-MKT-ne'");
+    await updateTransfer('OLD-REF');
+    await assert.rejects(confirm, /duplicate key/);
+    await updateTransfer('NEXT-REF');
+    await confirm();
+    await assert.rejects(() => db.exec("UPDATE operator_payments SET status='paid' WHERE transfer_reference='next-ref'"), /duplicate key/);
+    assert.equal(await reserve(guest, ng, 'AN-MKT-ng', 500, 'NG'), 500);
+    assert.deepEqual(await one("SELECT buyer_id,currency,method FROM market_orders WHERE reference='AN-MKT-ng'"), { buyer_id: null, currency: 'NGN', method: 'flutterwave' });
+    const payout = async (user, offer, amount, method) => (await one("SELECT request_market_payout($1,$2,$3,$4,'Test destination') AS id", [user,offer,amount,method])).id;
+    const totals = (id) => one('SELECT earned::int,reserved::int,paid::int FROM market_settlement_totals($1)', [id]);
+    assert.deepEqual(await totals(ng), { earned: 0, reserved: 0, paid: 0 });
+    assert.equal(await payout(outsider, ne, 100, 'amanata'), null);
+    assert.equal(await payout(owner, ne, 100, 'bank_transfer'), null);
+    assert.equal(await payout(owner, ne, 751, 'amanata'), null);
+    const request = await payout(owner, ne, 600, 'mynita');
+    assert.ok(request);
+    assert.deepEqual(await totals(ne), { earned: 750, reserved: 600, paid: 0 });
+    await assert.rejects(() => payout(owner, ne, 100, 'amanata'), /market_payouts_open/);
+    await assert.rejects(() => db.query("UPDATE market_payouts SET status='paid' WHERE id=$1", [request]), /check constraint/);
+    await db.query("UPDATE market_payouts SET status='paid',provider_reference='TEST-PAYOUT',paid_at=now() WHERE id=$1", [request]);
+    assert.deepEqual(await totals(ne), { earned: 750, reserved: 0, paid: 600 });
+    assert.equal(await payout(owner, ne, 151, 'amanata'), null);
+    await db.exec('SET ROLE anon');
+    await assert.rejects(() => totals(ne), /permission denied/);
+    await assert.rejects(() => db.query('SELECT * FROM market_orders'), /permission denied/);
+  } finally {
+    await db.close();
+  }
+});

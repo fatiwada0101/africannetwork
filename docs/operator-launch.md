@@ -1,0 +1,26 @@
+# Operator registration and billing
+
+Operators create an account, confirm their email, and submit their MikroTik details at `/operators`. An administrator onboards the device in **Locations & Fleet**, confirms that it is the device named in the registration, and links the online WireGuard router in **Operator Payments**. An operator can pay after the router is linked.
+
+- **Nigeria** uses a dedicated Flutterwave merchant account and costs ₦9,900 per 30 days. Set `OPERATOR_FLUTTERWAVE_SECRET_KEY`, set `OPERATOR_FLUTTERWAVE_WEBHOOK_SECRET` to the merchant's webhook secret hash, and configure `https://<production-domain>/api/webhook/operator-flutterwave` on that account. Set `NEXT_PUBLIC_APP_URL` to the production HTTPS origin for the checkout return. Enable webhook retries.
+- **Niger** costs 9,900 F CFA per 30 days. Operators submit their MyNITA or Amanata transaction reference. An administrator must match the reference, recipient, currency, and amount in the provider's statement before confirming it in Operator Payments.
+- A confirmed payment adds 30 days from the later of confirmation time and current expiry. The owned router and registration are updated in the same database transaction. Existing router billing enforcement settings control the effect of an expired subscription on RouterOS.
+
+## Staging acceptance
+
+1. Apply `supabase/migrations/20261130000001_operator_enrollment.sql` after the existing WireGuard onboarding and router billing migrations. Check migration history before applying the repository wholesale. The two existing migrations beginning with `20261121000002_` share a version prefix.
+2. With a staging Supabase project and WireGuard hub, submit a registration from a verified non-admin account. Confirm another account cannot retrieve it, then onboard and link the expected router through Super Admin.
+3. With Flutterwave sandbox credentials on a separate staging merchant, complete checkout. Check that both the webhook and the operator's **Check Flutterwave payment** action report the same expiry. Test an abandoned checkout and an invalid webhook.
+4. Submit a staging Niger transfer reference and confirm it in the admin screen. Verify that replaying the approval leaves expiry unchanged. Compare both recipient numbers with the payment accounts before accepting public transfers.
+
+If Flutterwave checkout times out before the application receives its URL, check the pending reference in Flutterwave before issuing a replacement. The application keeps the original reference to avoid offering a second charge while its outcome is uncertain.
+
+## Market checkout
+
+Apply `supabase/migrations/20261130000002_market_checkout.sql` and `supabase/migrations/20261130000003_market_guest_settlement.sql` after operator enrollment and before deploying this version. In the operator workspace, choose the registered router, enter an offer and price, and upload unused voucher codes configured on that router. Enabling checkout publishes the network, city and offer only while the subscription is current and stock is available.
+
+Market sales in Nigeria use the existing Flutterwave merchant and `/api/webhook/flutterwave`. In Niger, check the exact transfer and reference on the Amanata statement before releasing the voucher in **Market Settlements**. Start in staging with `MARKET_CHECKOUT_ENABLED=true` and a test router for each country. Verify the displayed price, buyer order recovery from the same browser, guest isolation, and that disabling the offer blocks new orders.
+
+Market settlements track gross confirmed sales and amounts reserved or paid out per router. Operators can request a bank transfer in Nigeria or an Amanata or MyNITA payout in Niger. Admins start the payout, send funds through that provider, then record its receipt reference. Agree on how processor fees will be handled before accepting public payments.
+
+If a checkout link fails or an order is abandoned, verify the provider status before releasing a held voucher. An uncertain or pending order keeps its reservation. An Amanata order without a submitted reference can be cancelled by the buyer from the same browser.
