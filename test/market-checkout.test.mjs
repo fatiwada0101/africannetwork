@@ -3,7 +3,18 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createHmac } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
-import { parseBillstackPayment, verifyBillstackWebhook } from '../lib/billstack.js';
+import { billstackCustomerFromName, normalizeBillstackPhone, parseBillstackPayment, verifyBillstackWebhook } from '../lib/billstack.js';
+
+test('BillStack reuses a saved owner name and accepts common Nigerian phone formats', () => {
+  for (const phone of ['08012345678', '2348012345678', '+234 (0) 801 234 5678', '0801-234-5678', '002348012345678', '8012345678']) {
+    assert.equal(normalizeBillstackPhone(phone), '08012345678');
+  }
+  assert.equal(normalizeBillstackPhone('080123'), null);
+  assert.deepEqual(billstackCustomerFromName('  Ada   Nwosu-Okafor ', '+2348012345678', 'fixture@example.invalid'), {
+    firstName: 'Ada', lastName: 'Nwosu-Okafor', phone: '08012345678', email: 'fixture@example.invalid',
+  });
+  assert.equal(billstackCustomerFromName('Ada', '08012345678', 'fixture@example.invalid'), null);
+});
 
 test('BillStack signatures bind the original body and transaction lookup must match the order account', () => {
   const now = 1796230000000;

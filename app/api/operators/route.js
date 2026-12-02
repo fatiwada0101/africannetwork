@@ -3,13 +3,23 @@ import { supabaseAdmin } from '@/lib/supabase-server.js';
 import { validateUserAuth, userUnauthorizedResponse } from '@/lib/user-auth.js';
 import { operatorBilling, operatorRegistration } from '@/app/components/operatorRegistration.js';
 import { operatorFlutterwaveKey, operatorPaymentCallback, operatorPaymentFields, operatorReferencePrefix, settleFlutterwaveOperatorPayment, verifyOperatorFlutterwave } from '@/lib/operator-billing.js';
-import { billstackBank, billstackSecret } from '@/lib/billstack.js';
-import { billstackCustomer, marketBillstackBankFields, saveBillstackAccount } from '@/lib/market-billstack.js';
+import { billstackBank, billstackCustomer, billstackCustomerFromName, billstackSecret, normalizeBillstackPhone } from '@/lib/billstack.js';
+import { marketBillstackBankFields, saveBillstackAccount } from '@/lib/market-billstack.js';
 
 const registrationFields = 'id,country,details,opted_in,verified_at,paid_until,created_at';
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const reply = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 const billstackEnabled = () => process.env.BILLSTACK_OPERATOR_ENABLED === 'true' && Boolean(billstackSecret() && billstackBank());
+
+async function operatorContact(user) {
+  const { data, error } = await supabaseAdmin.from('profiles').select('full_name,phone').eq('id', user.id).maybeSingle();
+  if (error) throw error;
+  const metadataName = typeof user.user_metadata?.full_name === 'string' ? user.user_metadata.full_name.trim() : '';
+  const fullName = data?.full_name?.trim() || metadataName;
+  const phone = normalizeBillstackPhone(data?.phone) || normalizeBillstackPhone(user.phone)
+    || normalizeBillstackPhone(user.user_metadata?.phone) || data?.phone || '';
+  return { fullName, phone, ready: Boolean(billstackCustomerFromName(fullName, phone, user.email)) };
+}
 
 export async function GET(request) {
   const user = await validateUserAuth(request);
@@ -21,7 +31,8 @@ export async function GET(request) {
   const methods = [];
   if (billstackEnabled()) methods.push('billstack');
   if (operatorPaymentCallback() && await operatorFlutterwaveKey()) methods.push('flutterwave');
-  return reply({ registrations: data, methods });
+  const billingContact = methods.includes('billstack') ? await operatorContact(user).catch(() => null) : null;
+  return reply({ registrations: data, methods, billingContact });
 }
 
 export async function POST(request) {
@@ -30,6 +41,14 @@ export async function POST(request) {
   const body = await request.json().catch(() => null);
   if (!body) return reply({ error: 'Invalid request.' }, 400);
   try {
+    if (body.action === 'save-billing-contact') {
+      const fullName = typeof body.fullName === 'string' ? body.fullName.trim().replace(/\s+/gu, ' ') : '';
+      const customer = billstackCustomerFromName(fullName, body.phone, user.email);
+      if (!customer) return reply({ error: 'Enter a first and last name and a valid mobile number, such as 08012345678 or +2348012345678.' }, 400);
+      const { error } = await supabaseAdmin.from('profiles').upsert({ id: user.id, full_name: fullName, phone: customer.phone }, { onConflict: 'id' });
+      if (error) throw error;
+      return reply({ billingContact: { fullName, phone: customer.phone, ready: true } });
+    }
     if (body.action === 'register') {
       let input;
       try { input = operatorRegistration({ ...body.registration, email: user.email }); }
@@ -96,9 +115,13 @@ export async function POST(request) {
     if (manual && (!['mynita', 'amanata'].includes(method) || !/^[A-Z0-9][A-Z0-9._/-]{2,99}$/.test(transfer))) {
       return reply({ error: 'Choose the transfer provider and enter its transaction reference.' }, 400);
     }
-    const customer = method === 'billstack' ? billstackCustomer(body, user.email) : null;
     if (method === 'billstack' && !billstackEnabled()) return reply({ error: 'BillStack subscriptions are unavailable.' }, 503);
-    if (method === 'billstack' && !customer) return reply({ error: 'Enter your name and a valid Nigerian mobile number.' }, 400);
+    let customer;
+    if (method === 'billstack') {
+      const contact = await operatorContact(user);
+      customer = billstackCustomerFromName(contact.fullName, contact.phone, user.email) || billstackCustomer(body, user.email);
+      if (!customer) return reply({ error: 'Save your owner contact details once, then pay with BillStack.' }, 409);
+    }
     const key = method === 'flutterwave' ? await operatorFlutterwaveKey() : null;
     const callback = method === 'flutterwave' ? operatorPaymentCallback() : null;
     if (method === 'flutterwave' && (!key || !callback)) return reply({ error: 'Operator Flutterwave checkout is not configured.' }, 503);

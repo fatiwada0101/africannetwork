@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { supabaseAdmin } from '@/lib/supabase-server.js';
 import { validateUserAuth, userUnauthorizedResponse } from '@/lib/user-auth.js';
 import { confirmMarketOrder, marketMethods, marketCallback, marketGuestHash, marketKey, marketOrderFields, marketReference, marketTransferReference } from '@/lib/market-checkout.js';
-import { billstackCustomer, marketBillstackBankFields, saveBillstackAccount } from '@/lib/market-billstack.js';
+import { billstackCustomer } from '@/lib/billstack.js';
+import { marketBillstackBankFields, saveBillstackAccount } from '@/lib/market-billstack.js';
 
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const reply = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });

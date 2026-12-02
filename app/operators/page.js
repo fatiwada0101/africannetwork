@@ -29,7 +29,8 @@ export default function OperatorPage() {
   const [method, setMethod] = useState('mynita');
   const [onlineMethod, setOnlineMethod] = useState('');
   const [onlineMethods, setOnlineMethods] = useState([]);
-  const [customer, setCustomer] = useState({ firstName: '', lastName: '', phone: '' });
+  const [billingContact, setBillingContact] = useState(null);
+  const [editBillingContact, setEditBillingContact] = useState(false);
   const [reference, setReference] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -56,6 +57,7 @@ export default function OperatorPage() {
 
   function showDashboard(result) {
     showRegistrations(result.registrations);
+    setBillingContact(result.billingContact || null);
     const methods = result.methods || [];
     setOnlineMethods(methods);
     setOnlineMethod(current => methods.includes(current) ? current : methods[0] || '');
@@ -65,6 +67,8 @@ export default function OperatorPage() {
     if (!user?.id) {
       setRegistrations([]);
       setSelected('');
+      setBillingContact(null);
+      setEditBillingContact(false);
       return;
     }
     const controller = new AbortController();
@@ -127,6 +131,21 @@ export default function OperatorPage() {
     }
   }
 
+  async function saveBillingContact(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const result = await api({ action: 'save-billing-contact', fullName: form.get('fullName'), phone: form.get('phone') });
+      setBillingContact(result.billingContact);
+      setEditBillingContact(false);
+      setNotice('Owner contact saved. You can pay with BillStack.');
+    } catch (problem) { setError(problem.message); }
+    finally { setBusy(false); }
+  }
+
   const current = registrations.find(item => item.id === selected);
   const registrationRegion = operatorBilling[fields.country];
   const country = current?.country || fields.country;
@@ -137,6 +156,8 @@ export default function OperatorPage() {
   const selectedMethod = offeredMethods.includes(onlineMethod) ? onlineMethod : offeredMethods[0];
   const billstackAccount = pending?.method === 'billstack' ? pending.bank_account : null;
   const renewalOpen = !current?.paid_until || Date.parse(current.paid_until) <= Date.now() + 7 * 86400000;
+  const showBillingContact = current?.country === 'NG' && selectedMethod === 'billstack' && !pending && !prepaid
+    && renewalOpen && billingContact && (!billingContact.ready || editBillingContact);
   const inputProps = name => ({ name, value: fields[name] || '', onChange: change });
 
   return (
@@ -231,6 +252,18 @@ export default function OperatorPage() {
             {current && !dashboard && <Link className="an-button an-button-secondary" href="/operators/dashboard">Open owner dashboard</Link>}
             {error && <p role="alert" className="an-form-error">{error}</p>}
 
+            {showBillingContact && <form className="an-card an-form-card" id="owner-contact" onSubmit={saveBillingContact}>
+              <div><h2>Owner contact details</h2><p>Save this once so BillStack can create a transfer account when you pay.</p></div>
+              <div className="an-grid an-grid-two">
+                <label>Full name<input name="fullName" autoComplete="name" defaultValue={billingContact.fullName} required maxLength={121} /></label>
+                <label>Mobile number<input name="phone" type="tel" autoComplete="tel" defaultValue={billingContact.phone} required maxLength={30} placeholder="08012345678 or +2348012345678" /></label>
+              </div>
+              <div className="an-actions">
+                <button className="an-button an-button-primary" disabled={busy}>Save owner contact</button>
+                {billingContact.ready && <button type="button" className="an-button an-button-secondary" onClick={() => setEditBillingContact(false)}>Cancel</button>}
+              </div>
+            </form>}
+
             <section className="an-card an-form-card" id="subscription" aria-labelledby="subscription-title">
               <div className="an-card-heading">
                 <span className="an-icon-tile"><WalletIcon size={22} /></span>
@@ -262,15 +295,15 @@ export default function OperatorPage() {
                   </div> : <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => runPayment('recover-billstack')}>Recover BillStack transfer details</button>) : <p>Your transfer {pending.transfer_reference} is awaiting admin review.</p>}
                 </div>
               ) : !renewalOpen ? <p>Renewal opens seven days before your plan expires.</p> : country === 'NG' ? (
-                selectedMethod ? <form className="an-form-card" onSubmit={event => { event.preventDefault(); runPayment('start-payment', { method: selectedMethod, ...(selectedMethod === 'billstack' ? customer : {}) }); }}>
+                selectedMethod ? <form className="an-form-card" onSubmit={event => { event.preventDefault(); runPayment('start-payment', { method: selectedMethod }); }}>
                   {offeredMethods.length > 1 && <label>Payment method<select value={selectedMethod} onChange={event => setOnlineMethod(event.target.value)}>
                     {offeredMethods.map(value => <option value={value} key={value}>{value === 'billstack' ? 'BillStack bank transfer' : 'Flutterwave'}</option>)}
                   </select></label>}
-                  {selectedMethod === 'billstack' && <><div className="an-grid an-grid-two">
-                    <label>First name<input autoComplete="given-name" value={customer.firstName} onChange={event => setCustomer({ ...customer, firstName: event.target.value })} required maxLength={60} /></label>
-                    <label>Last name<input autoComplete="family-name" value={customer.lastName} onChange={event => setCustomer({ ...customer, lastName: event.target.value })} required maxLength={60} /></label>
-                  </div><label>Nigerian mobile number<input type="tel" autoComplete="tel" value={customer.phone} onChange={event => setCustomer({ ...customer, phone: event.target.value })} required maxLength={22} /></label></>}
-                  <button className="an-button an-button-primary" disabled={busy}>Pay {monthlyFee('NG')} with {selectedMethod === 'billstack' ? 'BillStack' : 'Flutterwave'}</button>
+                  {selectedMethod === 'billstack' && (billingContact?.ready
+                    ? <button type="button" className="an-button an-button-secondary" onClick={() => setEditBillingContact(true)}>Edit saved contact</button>
+                    : billingContact ? <a className="an-text-link" href="#owner-contact">Save your owner contact once to continue</a>
+                    : <p>Owner contact details are unavailable. Refresh your status to try again.</p>)}
+                  <button className="an-button an-button-primary" disabled={busy || (selectedMethod === 'billstack' && !billingContact?.ready)}>Pay {monthlyFee('NG')} with {selectedMethod === 'billstack' ? 'BillStack' : 'Flutterwave'}</button>
                 </form> : <p>Online payment is temporarily unavailable. Refresh your status and try again.</p>
               ) : (
                 <>
