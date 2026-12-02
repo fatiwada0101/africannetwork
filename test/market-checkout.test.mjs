@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { createHmac } from 'node:crypto';
+import vm from 'node:vm';
 import { PGlite } from '@electric-sql/pglite';
 import { billstackCustomerFromName, normalizeBillstackPhone, parseBillstackPayment, verifyBillstackWebhook } from '../lib/billstack.js';
 
@@ -37,6 +38,45 @@ test('BillStack signatures bind the original body and transaction lookup must ma
     { status: 'PENDING' }, { currency: 'USD' }, { amount: '500.001' }]) {
     assert.equal(parseBillstackPayment({ ...payment, ...change }, account, 'session-1'), null);
   }
+});
+
+test('BillStack notifications retry until a known order’s virtual account can be recovered', async () => {
+  const source = await readFile(new URL('../app/api/webhook/billstack/route.js', import.meta.url), 'utf8');
+  const merchantReference = 'AN-MKT-22222222-2222-4222-8222-222222222222';
+  const account = { account_reference: 'R-TEST', account_number: '0123456789' };
+  let mapped = false;
+  let providerAvailable = false;
+  let settlements = 0;
+  const run = vm.runInNewContext(source.replace(/^import .*;\r?\n/gm, '').replaceAll('export ', '') + '\nPOST;', {
+    Response, Buffer, billstackSecret: () => 'fixture', verifyBillstackWebhook: () => true, parseBillstackPayment,
+    billstackRequest: async () => ({ status: 'SUCCESS', method: 'TRANSFER', reference: account.account_reference,
+      nuban: account.account_number, session_id: 'fixture-tx', transaction_ref: 'fixture-tx', amount: '500' }),
+    saveBillstackAccount: async reference => {
+      assert.equal(reference, merchantReference);
+      if (!providerAvailable) throw new Error('Provider temporarily unavailable');
+      mapped = true;
+    },
+    supabaseAdmin: {
+      from(table) {
+        return { select() { return this; }, eq() { return this; }, async maybeSingle() {
+          return { data: table === 'market_billstack_accounts' ? (mapped ? account : null) : { reference: merchantReference } };
+        } };
+      },
+      async rpc(name, args) {
+        assert.equal(name, 'apply_billstack_market_transfer');
+        assert.equal(args.p_amount_kobo, 50000);
+        settlements++;
+        return { data: 'applied' };
+      },
+    },
+  });
+  const request = () => new Request('https://example.invalid/webhook', { method: 'POST', body: JSON.stringify({ event: 'PAYMENT_NOTIFICATION',
+    data: { type: 'RESERVED_ACCOUNT_TRANSACTION', reference: 'R-TEST', transaction_ref: 'fixture-tx', merchant_reference: merchantReference } }) });
+  assert.equal((await run(request())).status, 503);
+  assert.equal(settlements, 0);
+  providerAvailable = true;
+  assert.equal((await run(request())).status, 200);
+  assert.equal(settlements, 1);
 });
 
 test('market settings and voucher reservations are isolated by owner, offer and buyer', async () => {
@@ -168,6 +208,17 @@ test('guest market sales and payout balances stay isolated by router and payment
     await db.query("UPDATE market_payouts SET status='paid',provider_reference='TEST-PAYOUT',paid_at=now() WHERE id=$1", [request]);
     assert.deepEqual(await totals(ne), { earned: 750, reserved: 0, paid: 600 });
     assert.equal(await payout(owner, ne, 151, 'amanata'), null);
+    await db.exec(await readFile(new URL('../supabase/migrations/20261203000003_market_stock_integrity.sql', import.meta.url), 'utf8'));
+    const replaceStock = (seller, replace) => one(`SELECT update_market_offer_stock($1,$2,'Week pass',1500,true,$3,$4) AS outcome`,
+      [seller, ng, ['WEEK_PASS'], replace]);
+    assert.equal((await replaceStock(outsider, true)).outcome, 'unavailable');
+    assert.equal((await replaceStock(owner, false)).outcome, 'stock_conflict');
+    assert.equal((await replaceStock(owner, true)).outcome, 'saved');
+    assert.equal((await one(`SELECT title FROM market_orders WHERE reference = 'AN-MKT-ng'`)).title, 'Day pass');
+    await db.exec(`UPDATE market_orders SET status = 'rejected' WHERE reference = 'AN-MKT-ng'`);
+    assert.equal(await reserve('c'.repeat(64), ng, 'AN-MKT-new-stock', 1500, 'NG'), 1500);
+    assert.equal((await one(`SELECT v.code FROM market_orders o JOIN market_voucher_stock v ON v.id = o.voucher_id WHERE o.reference = 'AN-MKT-new-stock'`)).code, 'WEEK_PASS');
+    assert.equal(await reserve('d'.repeat(64), ng, 'AN-MKT-no-old-stock', 1500, 'NG'), null);
     await db.exec('SET ROLE anon');
     await assert.rejects(() => totals(ne), /permission denied/);
     await assert.rejects(() => db.query('SELECT * FROM market_orders'), /permission denied/);

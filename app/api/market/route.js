@@ -64,11 +64,13 @@ async function settings(request, input) {
     || codes.length > 100 || codes.some(code => !/^[A-Z0-9_-]{4,64}$/.test(code))) {
     return reply({ error: 'Enter an offer name, a price from 50 to 100,000, and up to 100 existing codes.' }, 400);
   }
-  const result = await supabaseAdmin.rpc('save_market_offer', {
+  const result = await supabaseAdmin.rpc('update_market_offer_stock', {
     p_owner: user.id, p_offer: input.id, p_price: price, p_title: title, p_enabled: input.enabled === true, p_codes: codes,
+    p_replace_stock: input.replaceStock === true,
   });
   if (result.error) throw result.error;
-  return result.data ? reply({ saved: true }) : reply({ error: 'Choose your own verified router with an active subscription.' }, 409);
+  if (result.data === 'stock_conflict') return reply({ error: 'This offer still has stock. Confirm that you want to retire it before changing the offer.' }, 409);
+  return result.data === 'saved' ? reply({ saved: true }) : reply({ error: 'Choose your own verified router with an active subscription.' }, 409);
 }
 
 async function start(input, guestHash) {

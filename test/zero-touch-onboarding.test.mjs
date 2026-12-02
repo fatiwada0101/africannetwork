@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import fs from 'node:fs/promises';
+import vm from 'node:vm';
+import { timingSafeEqual } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
 import { createProvisionerServer, isValidWgPublicKey } from '../vps-provisioner/server.mjs';
 import {
@@ -30,6 +32,21 @@ import { EXPIRY_SCRIPT_NAME, LOGIN_MARKER } from '../lib/voucher-expiry.js';
 import { evaluateRouterBillingState, DEFAULT_ROUTER_BILLING_SETTINGS } from '../lib/router-billing.js';
 
 const read = (file) => fs.readFile(new URL(`../${file}`, import.meta.url), 'utf8');
+
+test('router health requires a scheduler credential or verified admin', async () => {
+  const source = await read('app/api/cron/router-health/route.js');
+  let healthReads = 0;
+  const run = vm.runInNewContext(source.replace(/^import .*;\r?\n/gm, '').replace('export async function GET','async function GET') + '\nGET;', {
+    NextResponse: Response, Buffer, timingSafeEqual, process: { env: { ROUTER_HEALTH_CRON_SECRET: 'scheduler-fixture' } },
+    validateAdminAuth: async () => false,
+    supabaseAdmin: { from() { healthReads++; return { select() { return this; }, async eq() { return { data: [] }; } }; } },
+  });
+  assert.equal((await run(new Request('https://example.invalid/router-health'))).status, 401);
+  assert.equal((await run(new Request('https://example.invalid/router-health', { headers: { Authorization: 'Bearer incorrect' } }))).status, 401);
+  assert.equal(healthReads, 0);
+  assert.equal((await run(new Request('https://example.invalid/router-health', { headers: { Authorization: 'Bearer scheduler-fixture' } }))).status, 200);
+  assert.equal(healthReads, 1);
+});
 const VALID_WG_KEY_1 = 'kL8x9P2mN4qR7tV1wY5zA3bC6dE8fG0hJ2kL4mN6pQ8=';
 const VALID_WG_KEY_2 = 'mN4qR7tV1wY5zA3bC6dE8fG0hJ2kL4mN6pQ8kL8x9P2=';
 
