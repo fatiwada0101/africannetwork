@@ -164,6 +164,37 @@ test('operator registration, verification, and settlement preserve payment and r
     assert.deepEqual(await one('SELECT status, failure FROM operator_voucher_batches WHERE id=$1', [batch]), { status: 'ready', failure: null });
     assert.deepEqual((await sync(replacement)).batch, {});
     assert.equal((await queueBatch(prepaidOwner, null)).queued, false);
+
+    const awaiting = await one(`INSERT INTO operator_registrations(user_id,country,details)
+      VALUES ($1,'NE','{"routerName":"Awaiting payment","deviceAddress":"192.168.88.4"}') RETURNING id`, [prepaidOwner.id]);
+    const oldCommand = 'c'.repeat(64);
+    assert.equal((await prepare(prepaidOwner, awaiting, oldCommand)).ok, true);
+    await db.exec(await readFile(new URL('../supabase/migrations/20261203000002_operator_payment_before_router.sql', import.meta.url), 'utf8'));
+    const pendingManual = await one(`INSERT INTO operator_payments(registration_id,reference,transfer_reference,method,currency,amount)
+      VALUES ($1,'NE-FIRST','NE-FIRST-TRANSFER','amanata','XOF',9900) RETURNING id`, [awaiting.id]);
+    const idleRouter = await one(`INSERT INTO routers(onboarding_status,wg_public_key,status,last_seen_at)
+      VALUES ('active','new-router','online',now()) RETURNING id`);
+    assert.equal((await prepare(prepaidOwner, awaiting, oldCommand)).ok, false);
+    assert.equal((await heartbeat(oldCommand)).ok, false);
+    assert.equal((await link(awaiting, idleRouter)).linked, false);
+    await db.query(`UPDATE operator_payments SET status = 'rejected' WHERE id = $1`, [pendingManual.id]);
+    assert.equal((await settle(pendingManual.id, 'amanata')).expiry, null);
+    assert.equal((await heartbeat(oldCommand)).ok, false);
+    const approvedManual = await one(`INSERT INTO operator_payments(registration_id,reference,transfer_reference,method,currency,amount)
+      VALUES ($1,'NE-SECOND','NE-SECOND-TRANSFER','amanata','XOF',9900) RETURNING id`, [awaiting.id]);
+    assert.ok((await settle(approvedManual.id, 'amanata')).expiry);
+    assert.equal((await one('SELECT paid_until FROM operator_registrations WHERE id=$1', [awaiting.id])).paid_until, null);
+    assert.equal((await prepare(prepaidOwner, awaiting, oldCommand)).ok, true);
+    assert.equal((await heartbeat(oldCommand)).ok, true);
+    assert.equal((await one(`SELECT paid_until = verified_at + interval '30 days' AS started FROM operator_registrations WHERE id=$1`, [awaiting.id])).started, true);
+    const firstFlutterwave = await one(`INSERT INTO operator_registrations(user_id,country,details)
+      VALUES ($1,'NG','{"routerName":"Flutterwave first payment","deviceAddress":"192.168.88.5"}') RETURNING id`, [prepaidOwner.id]);
+    const failedFlutterwave = await one(`INSERT INTO operator_payments(registration_id,reference,method,currency,amount,provider_failed_at)
+      VALUES ($1,'FW-FIRST','flutterwave','NGN',9900,now()) RETURNING id`, [firstFlutterwave.id]);
+    assert.equal((await link(firstFlutterwave, idleRouter)).linked, false);
+    assert.ok((await settle(failedFlutterwave.id, 'flutterwave', '5241')).expiry);
+    assert.equal((await link(firstFlutterwave, idleRouter)).linked, true);
+    assert.equal((await heartbeat(replacement)).ok, true);
     await db.exec('SET ROLE authenticated');
     await assert.rejects(() => db.query('SELECT * FROM operator_registrations'), /permission denied/);
     await assert.rejects(() => settle(transfer.id, 'mynita'), /permission denied/);
@@ -182,7 +213,8 @@ test('operator webhook trusts authenticated events and independently verified tr
   const reference = 'AN-OP-test';
   let verificationCalls = 0;
   let settlementCalls = 0;
-  const authoritative = { tx_ref: reference, status: 'successful', amount: 9900, currency: 'NGN', id: 123 };
+  let failureCalls = 0;
+  let authoritative = { tx_ref: reference, status: 'successful', amount: 9900, currency: 'NGN', id: 123 };
   const context = {
     timingSafeEqual, Buffer, Response, process: { env: { OPERATOR_FLUTTERWAVE_WEBHOOK_SECRET: 'operator-test-secret' } },
     operatorReferencePrefix: 'AN-OP-', operatorFlutterwaveKey: async () => 'test-key',
@@ -197,6 +229,12 @@ test('operator webhook trusts authenticated events and independently verified tr
       assert.equal(transaction, authoritative);
       return 'settled';
     },
+    recordFlutterwaveOperatorFailure: async (supplied, transaction) => {
+      assert.equal(supplied, reference);
+      assert.equal(transaction, authoritative);
+      failureCalls++;
+      return true;
+    },
   };
   const run = vm.runInNewContext(source.replace(/^import .*;\r?\n/gm, '').replace('export async function POST', 'async function POST') + '\nPOST;', context);
   const event = { event: 'charge.completed', data: { tx_ref: reference, status: 'successful', amount: 1 } };
@@ -208,5 +246,11 @@ test('operator webhook trusts authenticated events and independently verified tr
   assert.deepEqual(await (await run(request({ event: 'charge.completed' }, 'operator-test-secret'))).json(), { ignored: true });
   assert.deepEqual(await (await run(request(event, 'operator-test-secret'))).json(), { settled: true });
   assert.equal(verificationCalls, 1);
+  assert.equal(settlementCalls, 1);
+  authoritative = { ...authoritative, status: 'failed' };
+  assert.equal((await run(request(event, 'operator-test-secret'))).status, 503);
+  assert.equal(failureCalls, 0);
+  assert.deepEqual(await (await run(request({ ...event, data: { ...event.data, status: 'failed' } }, 'operator-test-secret'))).json(), { failed: true });
+  assert.equal(failureCalls, 1);
   assert.equal(settlementCalls, 1);
 });

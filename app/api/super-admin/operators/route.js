@@ -33,7 +33,7 @@ export async function POST(request) {
       });
       if (error?.code === '23505') return reply({ error: 'This router is linked to another registration.' }, 409);
       if (error) throw error;
-      return data ? reply({ verified: true }) : reply({ error: 'Only an unlinked registration and an online, recently seen WireGuard router can be verified.' }, 409);
+      return data ? reply({ verified: true }) : reply({ error: 'Link an online WireGuard router to an unlinked registration with a confirmed payment.' }, 409);
     }
     if (!['approve-transfer', 'reject-transfer'].includes(body.action)) return reply({ error: 'Invalid action.' }, 400);
     const { data: payment, error } = await supabaseAdmin.from('operator_payments').select(operatorPaymentFields)
@@ -42,7 +42,7 @@ export async function POST(request) {
     if (!payment) return reply({ error: 'Transfer not found.' }, 404);
     if (body.action === 'approve-transfer') {
       const expiry = await settleOperatorPayment(payment);
-      return expiry ? reply({ paidUntil: expiry }) : reply({ error: 'This transfer is no longer pending.' }, 409);
+      return expiry ? reply({ confirmed: true }) : reply({ error: 'This transfer is no longer pending.' }, 409);
     }
     const rejected = await supabaseAdmin.from('operator_payments').update({ status: 'rejected' })
       .eq('id', payment.id).eq('status', 'pending').select('id').maybeSingle();

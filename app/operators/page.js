@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { ArrowUpRightIcon, GlobeIcon, NetworkIcon, ShieldIcon, WalletIcon, WifiIcon } from '../components/Icons';
@@ -17,6 +17,7 @@ import { marketCities, monthlyFee, operatorBilling, operatorRegistration } from 
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../../lib/supabase';
 import { createPaymentHeaders } from '../../lib/payment-client';
+import { haptic } from '../../lib/haptics';
 
 const sections = [
   { href: '#registration', name: 'Registration', icon: NetworkIcon },
@@ -42,6 +43,7 @@ export default function OperatorPage() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+  const announcedPayment = useRef(null);
 
   async function api(body, signal) {
     const { data } = await supabase.auth.getSession();
@@ -127,7 +129,7 @@ export default function OperatorPage() {
       const result = await api({ action: 'register', registration });
       setRegistrations(current => [result.registration, ...current]);
       setSelected(result.registration.id);
-      router.push(`/operators/dashboard?router=${encodeURIComponent(result.registration.id)}#connection`);
+      router.push(`/operators/dashboard?router=${encodeURIComponent(result.registration.id)}#subscription`);
     } catch (validationError) {
       setError(validationError.message);
     } finally {
@@ -136,6 +138,8 @@ export default function OperatorPage() {
   }
 
   async function runPayment(action, extra = {}) {
+    if (busy) return;
+    haptic();
     setBusy(true);
     setError('');
     setNotice('');
@@ -151,7 +155,8 @@ export default function OperatorPage() {
       showDashboard(await api());
     } catch (problem) {
       setError(problem.message);
-      if (action === 'start-payment') {
+      haptic('error');
+      if (['start-payment', 'verify-payment'].includes(action)) {
         try { showDashboard(await api()); } catch {}
       }
     } finally {
@@ -179,14 +184,26 @@ export default function OperatorPage() {
   const country = current?.country || fields.country;
   const payment = operatorBilling[country];
   const pending = current?.operator_payments?.find(item => item.status === 'pending');
-  const prepaid = current && !current.verified_at && current.operator_payments?.some(item => item.method === 'billstack' && item.status === 'paid');
-  const offeredMethods = current?.verified_at ? onlineMethods : onlineMethods.filter(value => value === 'billstack');
+  const prepaid = current && !current.verified_at && current.operator_payments?.some(item => item.status === 'paid');
+  const latestPayment = [...(current?.operator_payments || [])].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  const mismatch = pending?.operator_billstack_transfers?.some(item => item.disposition === 'amount_mismatch');
+  const paymentState = prepaid ? 'confirmed' : mismatch ? 'amount mismatch' : pending?.provider_failed_at ? 'attempt failed'
+    : pending ? 'awaiting confirmation' : latestPayment?.status === 'rejected' ? 'declined' : latestPayment?.status === 'paid' ? 'confirmed' : 'payment required';
+  const offeredMethods = onlineMethods;
   const selectedMethod = offeredMethods.includes(onlineMethod) ? onlineMethod : offeredMethods[0];
   const billstackAccount = pending?.method === 'billstack' ? pending.bank_account : null;
   const renewalOpen = !current?.paid_until || Date.parse(current.paid_until) <= Date.now() + 7 * 86400000;
   const showBillingContact = current?.country === 'NG' && selectedMethod === 'billstack' && !pending && !prepaid
     && renewalOpen && billingContact && (!billingContact.ready || editBillingContact);
   const online = current?.router?.status === 'online' && Date.now() - Date.parse(current.router.last_seen_at) < 5 * 60000;
+  useEffect(() => {
+    const previous = announcedPayment.current;
+    if (previous && previous.id === current?.id && previous.state !== paymentState) {
+      if (paymentState === 'confirmed') haptic('success');
+      if (['declined', 'amount mismatch', 'attempt failed'].includes(paymentState)) haptic('error');
+    }
+    announcedPayment.current = current ? { id: current.id, state: paymentState } : null;
+  }, [current?.id, paymentState]);
   const watchStatus = Boolean(dashboard && user && current && !busy && (pending || current.connectionPrepared));
   useEffect(() => {
     if (!watchStatus) return;
@@ -201,6 +218,11 @@ export default function OperatorPage() {
     const result = await api({ action: 'prepare-router-connection', id: selected, voucherSync });
     setRegistrations(list => list.map(item => item.id === selected ? { ...item, connectionPrepared: true, voucher_sync_at: null } : item));
     return result;
+  }
+
+  async function copyBankAccount(account) {
+    try { await navigator.clipboard.writeText(account); haptic('success'); setNotice('Bank account number copied.'); }
+    catch { setNotice('Select and copy the bank account number shown in Billing.'); }
   }
 
   function selectRouter(id) {
@@ -266,7 +288,7 @@ export default function OperatorPage() {
                 <label>City or service area<input {...inputProps('city')} autoComplete="address-level2" list="operator-cities" maxLength={90} required /></label>
                 <datalist id="operator-cities">{marketCities.filter(city => city.country === fields.country).map(city => <option key={city.name} value={city.name} />)}</datalist>
               </fieldset>
-              <p className="an-note">Registrations in {registrationRegion.country} cost {monthlyFee(fields.country)} per 30 days. {fields.country === 'NG' ? 'Pay by BillStack bank transfer in the owner dashboard after registration. Your 30 days start when the router connects and the payment is confirmed.' : 'After connecting your device, pay with MyNITA or Amanata and submit your transfer reference for admin review.'}</p>
+              <p className="an-note">Your subscription costs {monthlyFee(fields.country)} per 30 days in {registrationRegion.country}. Save your details, confirm payment in Billing, then connect your router. The first 30 days start on connection.</p>
               <fieldset className="an-fields">
                 <legend>MikroTik device</legend>
                 <label>Router name<input {...inputProps('routerName')} placeholder="e.g. Ikeja Office" maxLength={100} required /></label>
@@ -276,7 +298,7 @@ export default function OperatorPage() {
               </fieldset>
               <div className="an-note">
                 <ShieldIcon size={20} />
-                <p>After registration, the owner dashboard will give you a setup command to run on your MikroTik. Keep your router password private.</p>
+                <p>After payment is confirmed, the owner dashboard will give you a single setup command to paste into WinBox.</p>
               </div>
             </section>
 
@@ -301,7 +323,7 @@ export default function OperatorPage() {
               )}
             </section>
 
-            <button className="an-button an-button-primary" disabled={busy || !user.email_confirmed_at}>Submit router registration</button>
+            <button className="an-button an-button-primary" disabled={busy || !user.email_confirmed_at}>Save details and continue to payment</button>
             {!user.email_confirmed_at && <p className="an-note">Confirm your email before submitting the router registration.</p>}
           </form>}
             {notice && <p role="status" className="an-form-status">{notice}</p>}
@@ -310,7 +332,7 @@ export default function OperatorPage() {
 
             {dashboard && current && <>
               <div hidden={workspace !== 'overview'}><OperatorOverview registration={current} online={online} pending={pending} prepaid={prepaid} /></div>
-              <div hidden={workspace !== 'connection'}><OperatorConnectionCard key={current.id} registration={current} online={online} prepare={prepareConnection} refresh={() => runPayment(null)} /></div>
+              <div hidden={workspace !== 'connection'}><OperatorConnectionCard key={current.id} registration={current} online={online} prepaid={prepaid} prepare={prepareConnection} refresh={() => runPayment(null)} /></div>
               <div hidden={workspace !== 'vouchers'}><OperatorVouchers key={current.id} registration={current} active={workspace === 'vouchers'} onStageForMarket={batch => {
                 setMarketBatch({ ...batch, registrationId: current.id });
                 window.location.hash = 'voucher-tools';
@@ -343,20 +365,22 @@ export default function OperatorPage() {
                   </select>
                 </label>
               )}
-              {current ? <p className="an-note">{current.verified_at ? 'Router connected.' : prepaid ? 'Payment received. Your 30 days will start when this router connects.' : country === 'NG' ? 'You can pay now. Your 30 days start once payment is confirmed and the router connects.' : 'Connect your router to unlock subscription payments.'}
+              {current ? <><div className="an-order-state" role="status" data-state={paymentState}><strong>{paymentState}</strong>{latestPayment && <span>{latestPayment.reference}</span>}</div><p className="an-note">{current.verified_at ? 'Router setup is complete.' : prepaid ? 'Payment received. Your 30 days start when this router connects.' : 'Router setup unlocks when your payment is confirmed.'}
                 {current.paid_until ? ` Subscription ${Date.parse(current.paid_until) > Date.now() ? 'active until' : 'expired on'} ${new Date(current.paid_until).toLocaleDateString()}.` : ''}
                 {current.verified_at && !current.paid_until && !pending ? ' Subscription unpaid.' : ''}
-              </p> : <p>{user ? <>No routers registered yet. <Link href="/operators#registration">Register your MikroTik</Link>.</> : 'Sign in with your operator email and password to see your routers and payment status.'}</p>}
+              </p></> : <p>{user ? <>No routers registered yet. <Link href="/operators#registration">Register your MikroTik</Link>.</> : 'Sign in with your operator email and password to see your routers and payment status.'}</p>}
+              {prepaid && <a className="an-button an-button-primary" href={dashboard ? '#connection' : '/operators/dashboard#connection'}>Continue to router setup</a>}
               {current && <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => runPayment(null)}>Refresh status</button>}
-              {current && !prepaid && (current.verified_at || country === 'NG') && (pending ? (
+              {current && !prepaid && (pending ? (
                 <div className="an-actions">
                   {pending.method === 'flutterwave' ? <>
+                    {pending.provider_failed_at && <p className="an-note">Flutterwave reported a failed attempt. Resume the same checkout to try again.</p>}
                     {pending.checkout_url && <a className="an-button an-button-primary" href={pending.checkout_url}>Resume Flutterwave checkout</a>}
                     <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => runPayment('verify-payment', { reference: pending.reference })}>Check Flutterwave payment</button>
                   </> : pending.method === 'billstack' ? (billstackAccount ? <div className="an-form-card">
                     {pending.operator_billstack_transfers?.some(transfer => transfer.disposition === 'amount_mismatch') ? <p>BillStack received a different amount. Contact support with payment reference {pending.reference}.</p> : <>
                       <p>Send exactly <strong>{monthlyFee('NG', pending.amount)}</strong> in one transfer. This page checks for confirmation automatically.</p>
-                      <div className="an-recipient"><span>{billstackAccount.bank_name} · {billstackAccount.account_name}</span><strong>{billstackAccount.account_number}</strong></div>
+                      <div className="an-recipient"><span>{billstackAccount.bank_name} · {billstackAccount.account_name}</span><strong>{billstackAccount.account_number}</strong><button type="button" className="an-button an-button-secondary" onClick={() => copyBankAccount(billstackAccount.account_number)}>Copy account number</button></div>
                     </>}
                   </div> : <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => runPayment('recover-billstack')}>Recover BillStack transfer details</button>) : <p>Your transfer {pending.transfer_reference} is awaiting admin review.</p>}
                 </div>

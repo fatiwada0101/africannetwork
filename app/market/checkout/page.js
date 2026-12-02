@@ -1,17 +1,20 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { PlatformHeader, PlatformFooter } from '../../components/PlatformShell';
 import { monthlyFee, operatorBilling } from '../../components/operatorRegistration';
 import { supabase } from '../../../lib/supabase';
 import { createPaymentHeaders } from '../../../lib/payment-client';
 import { cachedMarketOrders, marketGuestToken, rememberMarketOrders } from '../guest-storage';
+import { LockIcon, ReceiptIcon, TicketIcon } from '../../components/Icons';
+import { haptic } from '../../../lib/haptics';
 
 const amanata = operatorBilling.NE.recipients.find(item => item.method === 'Amanata');
 const priceLabel = (amount, currency) => monthlyFee(currency === 'XOF' ? 'NE' : 'NG', amount);
 const paymentLabels = { amanata: 'Amanata', flutterwave: 'Flutterwave', billstack: 'Bank transfer (BillStack)' };
 const paymentActions = { amanata: 'Continue with Amanata', flutterwave: 'Pay with Flutterwave', billstack: 'Get bank transfer details' };
+const paymentDescriptions = { amanata: 'Send a transfer and submit your receipt reference', flutterwave: 'Continue to Flutterwave’s secure checkout', billstack: 'Transfer the exact total to an account for this order' };
 
 async function requestMarket(body, signal) {
   const token = await marketGuestToken();
@@ -40,6 +43,8 @@ export default function MarketCheckout() {
   const [transfer, setTransfer] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const knownStates = useRef(new Map());
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -71,6 +76,8 @@ export default function MarketCheckout() {
   }, []);
 
   async function act(body) {
+    if (busy) return;
+    haptic();
     setBusy(true);
     setError('');
     try {
@@ -79,6 +86,7 @@ export default function MarketCheckout() {
       else { setOrders(result.orders); setConnected(true); }
       if (body?.action === 'transfer') setTransfer('');
     } catch (problem) {
+      haptic('error');
       setError(problem.message);
       if (body?.action === 'buy') {
         try { setOrders((await requestMarket()).orders); } catch {}
@@ -87,26 +95,56 @@ export default function MarketCheckout() {
   }
 
   const pending = orders.some(order => order.status === 'pending');
+  useEffect(() => {
+    if (!pending || busy) return;
+    const stop = new AbortController();
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      requestMarket(null, stop.signal).then(result => {
+        if (!stop.signal.aborted) { setOrders(result.orders); setConnected(true); }
+      }).catch(() => {});
+    }, 12000);
+    return () => { stop.abort(); clearInterval(timer); };
+  }, [pending, busy]);
+
+  useEffect(() => {
+    for (const order of orders) {
+      const state = order.amount_mismatch ? 'amount mismatch' : order.status;
+      const previous = knownStates.current.get(order.reference);
+      if (previous && previous !== 'paid' && state === 'paid') haptic('success');
+      if (previous === 'pending' && ['amount mismatch', 'rejected'].includes(state)) haptic('error');
+      knownStates.current.set(order.reference, state);
+    }
+  }, [orders]);
+
+  async function copy(value, label) {
+    try { await navigator.clipboard.writeText(value); haptic('success'); setFeedback(`${label} copied.`); }
+    catch { setFeedback(`Select and copy the ${label.toLowerCase()} above.`); }
+  }
+
   return <div className="an-site">
     <PlatformHeader />
-    <main className="an-container an-inner-page an-simple-checkout">
+    <main className="an-container an-inner-page an-simple-checkout an-native-checkout">
       <Link href="/market" className="an-text-link">← Back to voucher market</Link>
       <section className="an-card an-form-card">
-        <h1>{offerId ? 'Voucher checkout' : 'Market orders'}</h1>
+        <div className="an-card-heading"><span className="an-icon-tile">{offerId ? <LockIcon size={21} /> : <ReceiptIcon size={21} />}</span><h1>{offerId ? 'Voucher checkout' : 'My market orders'}</h1></div>
         <p>Your order and voucher are saved in this browser. Use the same browser to return after payment.</p>
         {loading && <p role="status">Loading offer…</p>}
         {offer ? <>
-          <div className="an-checkout-total"><div><h2>{offer.title}</h2><p>{offer.network} · {offer.city}</p></div><strong>{priceLabel(offer.price, offer.currency)}</strong></div>
+          <div className="an-checkout-total"><div><h2>{offer.title}</h2><p>{offer.network} · {offer.city}</p></div><div><small>Total to pay</small><strong>{priceLabel(offer.price, offer.currency)}</strong></div></div>
           <p>Check coverage for the listed network before paying.</p>
           {connected && !pending && method && <form className="an-form-card" onSubmit={event => {
             event.preventDefault();
             act({ action: 'buy', id: offer.id, price: offer.price, country: offer.country, method, email,
               ...(method === 'billstack' ? customer : {}) });
           }}>
-            {methods.length > 1 && <label>Payment method<select value={method} onChange={event => setMethod(event.target.value)}>
-              {methods.map(value => <option key={value} value={value}>{paymentLabels[value]}</option>)}
-            </select></label>}
-            {offer.country === 'NG' && <label>Receipt email<input type="email" value={email} onChange={event => setEmail(event.target.value)} maxLength={160} required /></label>}
+            <fieldset className="an-payment-choices"><legend>Payment method</legend>
+              {methods.map(value => <label className="an-payment-choice" key={value}>
+                <input type="radio" name="market-payment" checked={method === value} onChange={() => { haptic(); setMethod(value); }} />
+                <span><strong>{paymentLabels[value]}</strong><small>{paymentDescriptions[value]}</small></span>
+              </label>)}
+            </fieldset>
+            {offer.country === 'NG' && <label>Receipt email<input type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} maxLength={160} required /></label>}
             {method === 'billstack' && <>
               <div className="an-grid an-grid-two">
                 <label>First name<input autoComplete="given-name" value={customer.firstName} onChange={event => setCustomer({ ...customer, firstName: event.target.value })} maxLength={60} required /></label>
@@ -115,19 +153,21 @@ export default function MarketCheckout() {
               <label>Nigerian mobile number<input type="tel" autoComplete="tel" value={customer.phone} onChange={event => setCustomer({ ...customer, phone: event.target.value })} maxLength={22} required /></label>
               <p>BillStack uses your name, email and phone number to create the bank account for this order.</p>
             </>}
-            <button className="an-button an-button-primary" disabled={busy}>{paymentActions[method]}</button>
+            <div className="an-checkout-cta"><span><small>Total</small><strong>{priceLabel(offer.price, offer.currency)}</strong></span><button className="an-button an-button-primary" disabled={busy}>{busy ? 'Working…' : paymentActions[method]}</button></div>
           </form>}
           {pending && <p>Complete or review your pending order below.</p>}
         </> : offerId && !loading && <p>This offer is currently unavailable.</p>}
         {error && <p role="alert" className="an-form-error">{error}</p>}
+        {feedback && <p role="status" className="an-form-status">{feedback}</p>}
         <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => act(null)}>Refresh orders</button>
       </section>
       {orders.length > 0 && <section className="an-card an-form-card">
         <h2>Your voucher purchases</h2>
         {[...orders].sort((a, b) => Number(b.reference === reference) - Number(a.reference === reference)).map(order => (
           <article className="an-checkout-order" key={order.reference}>
-            <h3>{order.title}</h3><p>{order.network} · {order.city} · {priceLabel(order.amount, order.currency)}</p>
-            {order.status === 'paid' ? <p>Wi-Fi code <strong>{order.code}</strong></p> : order.status === 'rejected' ? <p>Order closed</p> : !connected ? <p>Pending · refresh to check status</p> : order.method === 'amanata' ? (
+            <div className="an-market-order-heading"><span className="an-icon-tile"><TicketIcon size={20} /></span><div><h3>{order.title}</h3><p>{order.network} · {order.city} · {priceLabel(order.amount, order.currency)}</p></div></div>
+            <div className="an-order-state" data-state={order.status === 'paid' ? 'confirmed' : order.status === 'rejected' ? 'declined' : order.amount_mismatch ? 'amount mismatch' : 'awaiting confirmation'}><strong>{order.status === 'paid' ? 'Voucher ready' : order.status === 'rejected' ? 'Order closed' : order.amount_mismatch ? 'Amount mismatch' : 'Awaiting confirmation'}</strong><span>{order.reference}</span></div>
+            {order.status === 'paid' ? <div className="an-recipient"><span>Wi-Fi code</span><strong>{order.code}</strong><button type="button" className="an-button an-button-secondary" onClick={() => copy(order.code, 'Wi-Fi code')}>Copy Wi-Fi code</button></div> : order.status === 'rejected' ? null : !connected ? <p>Refresh to check your latest payment status.</p> : order.method === 'amanata' ? (
               order.transfer_reference ? <p>Amanata reference {order.transfer_reference} is awaiting admin verification.</p> :
               <form className="an-form-card" onSubmit={event => {
                 event.preventDefault();
@@ -145,8 +185,8 @@ export default function MarketCheckout() {
             ) : order.method === 'billstack' ? (
               order.bank_account ? <div className="an-form-card">
                 {order.amount_mismatch ? <p className="an-note">We received a different amount. Contact African Network support with your transfer receipt and order reference {order.reference}.</p> : <>
-                  <p>Send exactly <strong>{priceLabel(order.amount, order.currency)}</strong> in one transfer. Keep your receipt, then refresh your order to see the voucher.</p>
-                  <div className="an-recipient"><span>{order.bank_account.bank_name} · {order.bank_account.account_name}</span><strong>{order.bank_account.account_number}</strong></div>
+                  <p>Send exactly <strong>{priceLabel(order.amount, order.currency)}</strong> in one transfer. We’ll check for confirmation while this page is open.</p>
+                  <div className="an-recipient"><span>{order.bank_account.bank_name} · {order.bank_account.account_name}</span><strong>{order.bank_account.account_number}</strong><button type="button" className="an-button an-button-secondary" onClick={() => copy(order.bank_account.account_number, 'Account number')}>Copy account number</button></div>
                 </>}
                 <button className="an-button an-button-secondary" disabled={busy} onClick={() => act(null)}>Check transfer status</button>
               </div> : <button className="an-button an-button-secondary" disabled={busy} onClick={() => act({ action: 'billstack-recover', reference: order.reference })}>Recover bank transfer details</button>

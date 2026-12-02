@@ -14,7 +14,7 @@ export default function OperatorPaymentHistory({ registration }) {
       {payments.map(payment => {
         const mismatch = payment.status === 'pending' && payment.operator_billstack_transfers?.some(entry => entry.disposition === 'amount_mismatch');
         const status = payment.status === 'paid' ? (registration.verified_at ? 'Confirmed' : 'Paid · waiting for router')
-          : payment.status === 'rejected' ? 'Closed' : mismatch ? 'Amount needs review' : 'Awaiting payment confirmation';
+          : payment.status === 'rejected' ? 'Declined or closed' : mismatch ? 'Amount needs review' : payment.provider_failed_at ? 'Attempt failed' : 'Awaiting payment confirmation';
         return <article className="an-owner-payment" key={payment.id}>
           <div><strong>{monthlyFee(registration.country, payment.amount)} · {methods[payment.method] || payment.method}</strong>
             <p>{new Date(payment.created_at).toLocaleDateString()} · {payment.reference}</p>

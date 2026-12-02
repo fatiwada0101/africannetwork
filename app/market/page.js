@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowUpRightIcon, GlobeIcon, SearchIcon, WifiIcon } from '../components/Icons';
+import { ArrowUpRightIcon, GlobeIcon, ReceiptIcon, SearchIcon, TicketIcon, WifiIcon } from '../components/Icons';
 import { PlatformFooter, PlatformHeader } from '../components/PlatformShell';
 import { closestMarketCity, marketCities, monthlyFee, operatorBilling } from '../components/operatorRegistration';
+import { haptic } from '../../lib/haptics';
 
 export default function MarketPage() {
   const [country, setCountry] = useState('NG');
@@ -32,6 +33,7 @@ export default function MarketPage() {
   }, [area, retry]);
 
   function useManualArea(nextCountry, nextCity) {
+    haptic();
     locationAttempt.current++;
     setLocating(false);
     setArea({ country: nextCountry, city: nextCity });
@@ -44,6 +46,7 @@ export default function MarketPage() {
   }
 
   function useLocation() {
+    haptic();
     if (!navigator.geolocation) {
       setMessage('Location is unavailable. Choose your country and city instead.');
       return;
@@ -60,6 +63,7 @@ export default function MarketPage() {
         return;
       }
       setCountry(match.country);
+      haptic('success');
       setCity(match.name);
       setArea({ country: match.country, city: match.name });
       setMessage(`Closest supported city: ${match.name}, ${operatorBilling[match.country].country}. You can change it below.`);
@@ -86,16 +90,16 @@ export default function MarketPage() {
   return (
     <div className="an-site">
       <PlatformHeader />
-      <main className="an-container an-inner-page">
-        <section className="an-market-hero" aria-labelledby="market-title">
+      <main className="an-container an-inner-page an-market-native">
+        <section className="an-market-intro" aria-labelledby="market-title">
           <div>
-            <p className="an-eyebrow">Voucher market</p>
-            <h1 id="market-title">Find Wi-Fi near you.</h1>
-            <p>Find voucher offers from participating MikroTik networks in your area.</p>
+            <h1 id="market-title">Wi-Fi voucher market</h1>
+            <p>Find prepaid Wi-Fi for your area. Buy as a guest and get your code after payment clears.</p>
           </div>
-          <div className="an-market-mark" aria-hidden="true"><WifiIcon size={53} /></div>
+          <Link href="/market/checkout" className="an-button an-button-secondary" onClick={() => haptic()}><ReceiptIcon size={19} /> My orders</Link>
         </section>
         <form className="an-card an-location-bar" onSubmit={applyFilters}>
+          <div className="an-market-location-heading"><GlobeIcon size={20} /><h2>Find Wi-Fi near you</h2></div>
           <label>Country
             <select aria-label="Country" value={country} onChange={event => { setCountry(event.target.value); setCity(''); useManualArea(event.target.value, ''); }}>
               <option value="NG">Nigeria</option>
@@ -109,7 +113,7 @@ export default function MarketPage() {
             }} placeholder={country === 'NE' ? 'e.g. Niamey' : 'e.g. Abuja'} list="market-cities" maxLength={90} />
           </label>
           <datalist id="market-cities">{suggestedCities.map(item => <option key={item.name} value={item.name} />)}</datalist>
-          <button className="an-button an-button-primary"><SearchIcon size={16} /> Search</button>
+          <button className="an-button an-button-primary"><SearchIcon size={16} /> Find vouchers</button>
           <button type="button" className="an-button an-button-secondary" onClick={useLocation} disabled={locating}>
             <GlobeIcon size={17} /> {locating ? 'Finding location…' : 'Use my location'}
           </button>
@@ -123,9 +127,8 @@ export default function MarketPage() {
         </form>
 
         <section className="an-section an-market-store" aria-labelledby="nearby-title">
-          <div className="an-section-heading"><h2 id="nearby-title">Voucher listings in {place}</h2>
-            <Link href="/market/checkout" className="an-text-link">My market orders <ArrowUpRightIcon size={16} /></Link></div>
-          {catalog.loading ? <p className="an-empty" role="status">Loading voucher offers…</p> : catalog.error ? (
+          <div className="an-section-heading"><h2 id="nearby-title">Wi-Fi in {place}</h2></div>
+          {catalog.loading ? <div className="an-market-loading" role="status"><p>Finding vouchers…</p><div aria-hidden="true"><i /><i /><i /></div></div> : catalog.error ? (
             <div className="an-empty an-actions"><p role="status">{catalog.error}</p><button type="button" className="an-text-link" onClick={() => setRetry(value => value + 1)}>Try again</button></div>
           ) : catalog.offers.length ? <>
             <div className="an-card an-market-catalog-tools">
@@ -134,12 +137,12 @@ export default function MarketPage() {
               <p role="status">{offers.length} offers</p>
             </div>
             {!offers.length && <p className="an-empty">No offers match your search.</p>}
-            <div className="an-grid an-catalog">{offers.map(offer => (
-              <article className="an-card an-pass" key={offer.id}>
-                <span className="an-icon-tile"><WifiIcon size={21} /></span>
-                <div><h3>{offer.title}</h3><p>{offer.network} · {offer.city}</p></div>
-                <div className="an-pass-price"><strong>{monthlyFee(offer.country, offer.price)}</strong>
-                  <Link className="an-button an-button-primary" href={`/market/checkout?offer=${encodeURIComponent(offer.id)}&country=${offer.country}`}>Buy voucher</Link></div>
+            <div className="an-market-ticket-grid">{offers.map(offer => (
+              <article className="an-card an-market-ticket" key={offer.id}>
+                <span className="an-icon-tile"><TicketIcon size={21} /></span>
+                <div><h3>{offer.title}</h3><p>{offer.network}</p><p className="an-market-place"><WifiIcon size={15} />{offer.city}</p></div>
+                <div className="an-market-ticket-price"><strong>{monthlyFee(offer.country, offer.price)}</strong>
+                  <Link className="an-button an-button-primary" aria-label={`Buy ${offer.title} from ${offer.network}`} onClick={() => haptic()} href={`/market/checkout?offer=${encodeURIComponent(offer.id)}&country=${offer.country}`}>Buy voucher <ArrowUpRightIcon size={15} /></Link></div>
               </article>
             ))}</div>
           </> : <div className="an-card an-market-empty">

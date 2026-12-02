@@ -44,7 +44,7 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
         body: JSON.stringify({ action, id, routerId }) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not save the change.');
-      setNotice(action === 'verify-router' ? 'Router verified.' : action === 'approve-transfer' ? 'Transfer confirmed and subscription extended.' : 'Transfer declined.');
+      setNotice(action === 'verify-router' ? 'Router verified.' : action === 'approve-transfer' ? 'Transfer confirmed.' : 'Transfer declined.');
       setRefresh(value => value + 1);
     } catch (problem) {
       setError(problem.message);
@@ -89,18 +89,22 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
             .sort((first, second) => Date.parse(second.settled_at) - Date.parse(first.settled_at))[0];
           const linkedRouter = routers.find(router => router.id === registration.router_id);
           const paid = Date.parse(registration.paid_until) > Date.now();
-          const prepaid = !registration.verified_at && registration.operator_payments?.some(payment => payment.method === 'billstack' && payment.status === 'paid');
+          const prepaid = !registration.verified_at && Boolean(latestPaid);
           const subscriptionStatus = paid ? 'Subscription active' : registration.paid_until ? 'Subscription expired' : 'Subscription unpaid';
+          const statusLabel = prepaid ? 'Paid · awaiting router setup'
+            : ['mynita','amanata'].includes(pending?.method) ? 'Transfer to review'
+              : pending?.provider_failed_at ? 'Payment attempt failed'
+                : pending ? 'Payment pending' : subscriptionStatus;
           return (
             <article className="an-card an-form-card an-admin-registration" key={registration.id}>
               <header className="an-admin-queue-heading">
                 <div><h3>{registration.details.businessName} · {registration.details.routerName}</h3>
                   <p>{registration.details.email} · {registration.details.city}, {operatorBilling[registration.country].country}</p></div>
-                <span className="an-tag">{prepaid ? 'Paid · awaiting device verification' : !registration.verified_at ? 'Awaiting device verification' : ['mynita','amanata'].includes(pending?.method) ? 'Transfer to review' : pending ? 'Payment pending' : subscriptionStatus}</span>
+                <span className="an-tag">{statusLabel}</span>
               </header>
               <p>Submitted device {registration.details.deviceAddress} {registration.details.model} {registration.details.serial && ` · Serial ${registration.details.serial}`}</p>
               <p>{registration.opted_in ? 'Marketplace opt-in requested.' : 'Private operator.'} {registration.paid_until && `Paid until ${new Date(registration.paid_until).toLocaleDateString()}.`}</p>
-              {registration.verified_at ? <p>Linked device <strong>{linkedRouter?.name || registration.details.routerName}</strong></p> : <>
+              {registration.verified_at ? <p>Linked device <strong>{linkedRouter?.name || registration.details.routerName}</strong></p> : prepaid ? <>
                 <label>Onboarded router
                   <select value={selectedRouters[registration.id] || ''} onChange={event => setSelectedRouters(current => ({ ...current, [registration.id]: event.target.value }))}>
                     <option value="">Select the matched device</option>
@@ -109,7 +113,7 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
                 </label>
                 <button type="button" className="an-button an-button-primary" disabled={busy || !selectedRouters[registration.id]}
                   onClick={() => apply('verify-router', registration.id, selectedRouters[registration.id])}>Link verified router</button>
-              </>}
+              </> : <p>Router linking unlocks after the subscription payment is confirmed.</p>}
               {latestPaid && <p>Latest confirmed payment <strong>{monthlyFee(registration.country, latestPaid.amount)}</strong> · {latestPaid.reference} · {new Date(latestPaid.settled_at).toLocaleDateString()}</p>}
               {pending && (pending.method === 'billstack' || pending.method === 'flutterwave' ? <p>Awaiting {pending.method === 'billstack' ? 'BillStack' : 'Flutterwave'} confirmation for {pending.reference}.</p> : (
                 <div className="an-manual-review">

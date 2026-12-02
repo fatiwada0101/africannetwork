@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { supabaseAdmin } from '@/lib/supabase-server.js';
 import { validateUserAuth, userUnauthorizedResponse } from '@/lib/user-auth.js';
 import { operatorBilling, operatorRegistration } from '@/app/components/operatorRegistration.js';
-import { operatorFlutterwaveKey, operatorPaymentCallback, operatorPaymentFields, operatorReferencePrefix, settleFlutterwaveOperatorPayment, verifyOperatorFlutterwave } from '@/lib/operator-billing.js';
+import { operatorFlutterwaveKey, operatorPaymentCallback, operatorPaymentFields, operatorReferencePrefix, recordFlutterwaveOperatorFailure, settleFlutterwaveOperatorPayment, verifyOperatorFlutterwave } from '@/lib/operator-billing.js';
 import { billstackBank, billstackCustomer, billstackCustomerFromName, billstackSecret, normalizeBillstackPhone } from '@/lib/billstack.js';
 import { marketBillstackBankFields, saveBillstackAccount } from '@/lib/market-billstack.js';
 import { operatorConnectionScript } from '@/lib/operator-router-connection.js';
@@ -64,7 +64,7 @@ export async function POST(request) {
         p_owner: user.id, p_registration: body.id, p_hash: hashBootstrapToken(key),
       });
       if (error) throw error;
-      return data ? reply({ script }) : reply({ error: 'Self-service connection is unavailable for this registration.' }, 409);
+      return data ? reply({ script }) : reply({ error: 'This registration needs a confirmed payment and an eligible router before it can connect.' }, 409);
     }
     if (body.action === 'register') {
       let input;
@@ -85,10 +85,6 @@ export async function POST(request) {
       .select(registrationFields).eq('id', body.id).eq('user_id', user.id).maybeSingle();
     if (error) throw error;
     if (!registration) return reply({ error: 'Registration not found.' }, 404);
-    const prepayment = registration.country === 'NG' && (body.action === 'recover-billstack'
-      || (body.action === 'start-payment' && body.method === 'billstack'));
-    if (!registration.verified_at && !prepayment) return reply({ error: 'The router must be verified before using this payment method.' }, 409);
-
     if (body.action === 'verify-payment') {
       const reference = String(body.reference || '');
       const { data: payment, error: lookupError } = await supabaseAdmin.from('operator_payments')
@@ -96,12 +92,14 @@ export async function POST(request) {
         .eq('method', 'flutterwave').maybeSingle();
       if (lookupError) throw lookupError;
       if (!payment) return reply({ error: 'Payment not found.' }, 404);
-      if (payment.status === 'paid') return reply({ paidUntil: registration.paid_until });
+      if (payment.status === 'paid') return reply({ confirmed: true, paidUntil: registration.paid_until });
       const key = await operatorFlutterwaveKey();
       if (!key) return reply({ error: 'Flutterwave is not configured.' }, 503);
       const verified = await verifyOperatorFlutterwave(reference, key);
-      const paidUntil = await settleFlutterwaveOperatorPayment(reference, verified);
-      return paidUntil ? reply({ paidUntil }) : reply({ error: 'Flutterwave has not confirmed this payment yet.' }, 409);
+      if (await recordFlutterwaveOperatorFailure(reference, verified)) return reply({ error: 'Flutterwave reported a failed attempt. Resume checkout to try again.' }, 409);
+      const confirmed = await settleFlutterwaveOperatorPayment(reference, verified);
+      return confirmed ? reply({ confirmed: true, paidUntil: registration.verified_at ? confirmed : null })
+        : reply({ error: 'Flutterwave has not confirmed this payment yet.' }, 409);
     }
 
     const existing = await supabaseAdmin.from('operator_payments').select(operatorPaymentFields)

@@ -34,8 +34,8 @@ export function OperatorOverview({ registration, online, pending, prepaid }) {
   const paid = Date.parse(registration.paid_until) > Date.now();
   const syncing = Boolean(registration.voucher_sync_at);
   const latest = [...(registration.operator_payments || [])].sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
-  const next = !registration.verified_at ? ['Connect your MikroTik', 'connection', 'Connect router']
-    : pending ? ['Track your subscription payment', 'subscription', 'Check payment']
+  const next = pending ? ['Track your subscription payment', 'subscription', 'Check payment']
+    : !registration.verified_at && prepaid ? ['Connect your MikroTik', 'connection', 'Connect router']
       : !paid ? ['Activate your subscription', 'subscription', 'Open billing']
         : !syncing ? ['Set up voucher sync', 'connection', 'Open router setup']
           : ['Create a voucher batch', 'vouchers', 'Create vouchers'];

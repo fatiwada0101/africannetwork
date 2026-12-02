@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { operatorFlutterwaveKey, operatorReferencePrefix, settleFlutterwaveOperatorPayment, verifyOperatorFlutterwave } from '@/lib/operator-billing.js';
+import { operatorFlutterwaveKey, operatorReferencePrefix, recordFlutterwaveOperatorFailure, settleFlutterwaveOperatorPayment, verifyOperatorFlutterwave } from '@/lib/operator-billing.js';
 
 export async function POST(request) {
   const secret = process.env.OPERATOR_FLUTTERWAVE_WEBHOOK_SECRET?.trim();
@@ -12,11 +12,15 @@ export async function POST(request) {
   }
   const event = await request.json().catch(() => null);
   const reference = event?.data?.tx_ref;
-  if (event?.event !== 'charge.completed' || event.data?.status !== 'successful'
+  if (event?.event !== 'charge.completed' || !['successful', 'failed'].includes(event.data?.status)
     || typeof reference !== 'string' || !reference.startsWith(operatorReferencePrefix)) return Response.json({ ignored: true });
   try {
     const transaction = await verifyOperatorFlutterwave(reference, key);
     if (!transaction) return Response.json({ error: 'Awaiting transaction verification.' }, { status: 503 });
+    if (transaction.status === 'failed') {
+      if (event.data.status === 'successful') return Response.json({ error: 'Awaiting successful transaction verification.' }, { status: 503 });
+      return Response.json({ failed: await recordFlutterwaveOperatorFailure(reference, transaction) });
+    }
     const paidUntil = await settleFlutterwaveOperatorPayment(reference, transaction);
     return Response.json({ settled: Boolean(paidUntil) });
   } catch {
