@@ -49,7 +49,9 @@ export async function POST(request) {
       .select(registrationFields).eq('id', body.id).eq('user_id', user.id).maybeSingle();
     if (error) throw error;
     if (!registration) return reply({ error: 'Registration not found.' }, 404);
-    if (!registration.verified_at) return reply({ error: 'The router must be verified before payment.' }, 409);
+    const prepayment = registration.country === 'NG' && (body.action === 'recover-billstack'
+      || (body.action === 'start-payment' && body.method === 'billstack'));
+    if (!registration.verified_at && !prepayment) return reply({ error: 'The router must be verified before using this payment method.' }, 409);
 
     if (body.action === 'verify-payment') {
       const reference = String(body.reference || '');
@@ -76,6 +78,12 @@ export async function POST(request) {
       return reply({ payment });
     }
     if (existing.data) return reply({ payment: existing.data });
+    if (!registration.verified_at) {
+      const { data, error: paidError } = await supabaseAdmin.from('operator_payments').select('id')
+        .eq('registration_id', registration.id).eq('status', 'paid').limit(1);
+      if (paidError) throw paidError;
+      if (data.length) return reply({ error: 'Your payment was received. The subscription starts when the router is verified.' }, 409);
+    }
     if (registration.paid_until && Date.parse(registration.paid_until) > Date.now() + 7 * 86400000) {
       return reply({ error: 'Renewal opens seven days before your current plan expires.' }, 409);
     }

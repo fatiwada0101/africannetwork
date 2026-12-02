@@ -68,6 +68,31 @@ test('operator registration, verification, and settlement preserve payment and r
     assert.equal((await apply('0123456789', 'correct-payment', 990000)).result, 'duplicate');
     assert.equal((await apply('0123456789', 'extra-payment', 990000)).result, 'extra_payment');
     assert.deepEqual((await one('SELECT paid_until FROM operator_registrations WHERE id=$1', [ng.id])).paid_until, subscribedUntil);
+
+    await db.exec(await readFile(new URL('../supabase/migrations/20261130000007_operator_billstack_prepayment.sql', import.meta.url), 'utf8'));
+    const prepaidOwner = await one('INSERT INTO auth.users VALUES (gen_random_uuid()) RETURNING id');
+    const prepaid = await one(`INSERT INTO operator_registrations(user_id,country,details)
+      VALUES ($1,'NG','{"routerName":"Prepaid router","deviceAddress":"192.168.88.2"}') RETURNING id`, [prepaidOwner.id]);
+    const startPrepayment = (reference, method) => one(`INSERT INTO operator_payments(registration_id,reference,method,currency,amount)
+      VALUES ($1,$2,$3,'NGN',9900) RETURNING id`, [prepaid.id, reference, method]);
+    await assert.rejects(() => startPrepayment('PREPAID-FLUTTERWAVE', 'flutterwave'), /Payment is unavailable/);
+    const prepayment = await startPrepayment('PREPAID-BILLSTACK', 'billstack');
+    await db.query(`INSERT INTO market_billstack_accounts(operator_payment_id,account_reference,account_number,account_name,bank_name)
+      VALUES ($1,'R-PREPAID','1123456789','Operator test','9PSB')`, [prepayment.id]);
+    const settlePrepayment = (session, amount = 990000) => one(`SELECT apply_billstack_operator_transfer('R-PREPAID','1123456789',$1,$2) AS result`, [session, amount]);
+    assert.equal((await settlePrepayment('prepay-underpaid', 989999)).result, 'amount_mismatch');
+    assert.equal((await settlePrepayment('prepay-exact')).result, 'applied');
+    assert.equal((await settlePrepayment('prepay-exact')).result, 'duplicate');
+    assert.equal((await one('SELECT status FROM operator_payments WHERE id=$1', [prepayment.id])).status, 'paid');
+    assert.deepEqual(await one('SELECT paid_until,router_id FROM operator_registrations WHERE id=$1', [prepaid.id]), { paid_until: null, router_id: null });
+    await assert.rejects(() => startPrepayment('PREPAID-SECOND', 'billstack'), /Payment is unavailable/);
+    const prepaidRouter = await one(`INSERT INTO routers(onboarding_status,wg_public_key,status,last_seen_at)
+      VALUES ('active','key-three','online',now()) RETURNING id`);
+    assert.equal((await link(prepaid, prepaidRouter)).linked, true);
+    const active = await one(`SELECT r.subscription_expires_at = o.verified_at + interval '30 days' AS starts_on_verification
+      FROM routers r JOIN operator_registrations o ON o.router_id=r.id WHERE o.id=$1 AND r.subscription_expires_at=o.paid_until`, [prepaid.id]);
+    assert.equal(active.starts_on_verification, true);
+    assert.equal((await link(prepaid, prepaidRouter)).linked, false);
     await db.exec('SET ROLE authenticated');
     await assert.rejects(() => db.query('SELECT * FROM operator_registrations'), /permission denied/);
     await assert.rejects(() => settle(transfer.id, 'mynita'), /permission denied/);

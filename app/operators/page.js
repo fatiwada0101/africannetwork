@@ -95,7 +95,7 @@ export default function OperatorPage() {
       const result = await api({ action: 'register', registration });
       setRegistrations(current => [result.registration, ...current]);
       setSelected(result.registration.id);
-      setNotice('Registration submitted. The African Network team will verify the router before payment opens.');
+      setNotice(result.registration.country === 'NG' ? 'Registration submitted. Open the owner dashboard to pay with BillStack.' : 'Registration submitted. The African Network team will verify the router before payment opens.');
     } catch (validationError) {
       setError(validationError.message);
     } finally {
@@ -132,6 +132,9 @@ export default function OperatorPage() {
   const country = current?.country || fields.country;
   const payment = operatorBilling[country];
   const pending = current?.operator_payments?.find(item => item.status === 'pending');
+  const prepaid = current && !current.verified_at && current.operator_payments?.some(item => item.method === 'billstack' && item.status === 'paid');
+  const offeredMethods = current?.verified_at ? onlineMethods : onlineMethods.filter(value => value === 'billstack');
+  const selectedMethod = offeredMethods.includes(onlineMethod) ? onlineMethod : offeredMethods[0];
   const billstackAccount = pending?.method === 'billstack' ? pending.bank_account : null;
   const renewalOpen = !current?.paid_until || Date.parse(current.paid_until) <= Date.now() + 7 * 86400000;
   const inputProps = name => ({ name, value: fields[name] || '', onChange: change });
@@ -186,7 +189,7 @@ export default function OperatorPage() {
                 <label>City or service area<input {...inputProps('city')} autoComplete="address-level2" list="operator-cities" maxLength={90} required /></label>
                 <datalist id="operator-cities">{marketCities.filter(city => city.country === fields.country).map(city => <option key={city.name} value={city.name} />)}</datalist>
               </fieldset>
-              <p className="an-note">Registrations in {registrationRegion.country} cost {monthlyFee(fields.country)} per 30 days. After an administrator verifies your device, pay in the owner dashboard using {fields.country === 'NG' ? 'BillStack bank transfer' : 'MyNITA or Amanata with manual admin verification'}.</p>
+              <p className="an-note">Registrations in {registrationRegion.country} cost {monthlyFee(fields.country)} per 30 days. {fields.country === 'NG' ? 'Pay by BillStack bank transfer in the owner dashboard after registration. Your 30 days start when the router is verified and the payment is confirmed.' : 'After an administrator verifies your device, pay with MyNITA or Amanata and submit your transfer reference.'}</p>
               <fieldset className="an-fields">
                 <legend>MikroTik device</legend>
                 <label>Router name<input {...inputProps('routerName')} placeholder="e.g. Ikeja Office" maxLength={100} required /></label>
@@ -241,12 +244,12 @@ export default function OperatorPage() {
                   </select>
                 </label>
               )}
-              {current ? <p className="an-note">{current.verified_at ? 'Router verified.' : 'Registration received. Payment opens after African Network links and verifies your router.'}
+              {current ? <p className="an-note">{current.verified_at ? 'Router verified.' : prepaid ? 'Payment received. Your 30 days will start when African Network verifies this router.' : country === 'NG' ? 'Registration received. You can pay now via BillStack. Your 30 days start when both payment and router verification are complete.' : 'Registration received. Payment opens after African Network links and verifies your router.'}
                 {current.paid_until ? ` Subscription ${Date.parse(current.paid_until) > Date.now() ? 'active until' : 'expired on'} ${new Date(current.paid_until).toLocaleDateString()}.` : ''}
                 {current.verified_at && !current.paid_until && !pending ? ' Subscription unpaid.' : ''}
               </p> : <p>{user ? <>No routers registered yet. <Link href="/operators#registration">Register your MikroTik</Link>.</> : 'Sign in with your operator email and password to see your routers and payment status.'}</p>}
               {current && <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => runPayment(null)}>Refresh status</button>}
-              {current?.verified_at && (pending ? (
+              {current && !prepaid && (current.verified_at || country === 'NG') && (pending ? (
                 <div className="an-actions">
                   {pending.method === 'flutterwave' ? <>
                     {pending.checkout_url && <a className="an-button an-button-primary" href={pending.checkout_url}>Resume Flutterwave checkout</a>}
@@ -259,15 +262,15 @@ export default function OperatorPage() {
                   </div> : <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => runPayment('recover-billstack')}>Recover BillStack transfer details</button>) : <p>Your transfer {pending.transfer_reference} is awaiting admin review.</p>}
                 </div>
               ) : !renewalOpen ? <p>Renewal opens seven days before your plan expires.</p> : country === 'NG' ? (
-                onlineMethod ? <form className="an-form-card" onSubmit={event => { event.preventDefault(); runPayment('start-payment', { method: onlineMethod, ...(onlineMethod === 'billstack' ? customer : {}) }); }}>
-                  {onlineMethods.length > 1 && <label>Payment method<select value={onlineMethod} onChange={event => setOnlineMethod(event.target.value)}>
-                    {onlineMethods.map(value => <option value={value} key={value}>{value === 'billstack' ? 'BillStack bank transfer' : 'Flutterwave'}</option>)}
+                selectedMethod ? <form className="an-form-card" onSubmit={event => { event.preventDefault(); runPayment('start-payment', { method: selectedMethod, ...(selectedMethod === 'billstack' ? customer : {}) }); }}>
+                  {offeredMethods.length > 1 && <label>Payment method<select value={selectedMethod} onChange={event => setOnlineMethod(event.target.value)}>
+                    {offeredMethods.map(value => <option value={value} key={value}>{value === 'billstack' ? 'BillStack bank transfer' : 'Flutterwave'}</option>)}
                   </select></label>}
-                  {onlineMethod === 'billstack' && <><div className="an-grid an-grid-two">
+                  {selectedMethod === 'billstack' && <><div className="an-grid an-grid-two">
                     <label>First name<input autoComplete="given-name" value={customer.firstName} onChange={event => setCustomer({ ...customer, firstName: event.target.value })} required maxLength={60} /></label>
                     <label>Last name<input autoComplete="family-name" value={customer.lastName} onChange={event => setCustomer({ ...customer, lastName: event.target.value })} required maxLength={60} /></label>
                   </div><label>Nigerian mobile number<input type="tel" autoComplete="tel" value={customer.phone} onChange={event => setCustomer({ ...customer, phone: event.target.value })} required maxLength={22} /></label></>}
-                  <button className="an-button an-button-primary" disabled={busy}>Pay {monthlyFee('NG')} with {onlineMethod === 'billstack' ? 'BillStack' : 'Flutterwave'}</button>
+                  <button className="an-button an-button-primary" disabled={busy}>Pay {monthlyFee('NG')} with {selectedMethod === 'billstack' ? 'BillStack' : 'Flutterwave'}</button>
                 </form> : <p>Online payment is temporarily unavailable. Refresh your status and try again.</p>
               ) : (
                 <>

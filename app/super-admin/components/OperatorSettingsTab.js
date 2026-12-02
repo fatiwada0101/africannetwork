@@ -87,13 +87,14 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
           const pending = registration.operator_payments?.find(payment => payment.status === 'pending');
           const linkedRouter = routers.find(router => router.id === registration.router_id);
           const paid = Date.parse(registration.paid_until) > Date.now();
+          const prepaid = !registration.verified_at && registration.operator_payments?.some(payment => payment.method === 'billstack' && payment.status === 'paid');
           const subscriptionStatus = paid ? 'Subscription active' : registration.paid_until ? 'Subscription expired' : 'Subscription unpaid';
           return (
             <article className="an-card an-form-card an-admin-registration" key={registration.id}>
               <header className="an-admin-queue-heading">
                 <div><h3>{registration.details.businessName} · {registration.details.routerName}</h3>
                   <p>{registration.details.email} · {registration.details.city}, {operatorBilling[registration.country].country}</p></div>
-                <span className="an-tag">{!registration.verified_at ? 'Awaiting device verification' : ['mynita','amanata'].includes(pending?.method) ? 'Transfer to review' : pending ? 'Payment pending' : subscriptionStatus}</span>
+                <span className="an-tag">{prepaid ? 'Paid · awaiting device verification' : !registration.verified_at ? 'Awaiting device verification' : ['mynita','amanata'].includes(pending?.method) ? 'Transfer to review' : pending ? 'Payment pending' : subscriptionStatus}</span>
               </header>
               <p>Submitted device {registration.details.deviceAddress} {registration.details.model} {registration.details.serial && ` · Serial ${registration.details.serial}`}</p>
               <p>{registration.opted_in ? 'Marketplace opt-in requested.' : 'Private operator.'} {registration.paid_until && `Paid until ${new Date(registration.paid_until).toLocaleDateString()}.`}</p>
