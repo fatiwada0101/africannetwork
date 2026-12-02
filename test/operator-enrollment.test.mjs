@@ -13,6 +13,10 @@ test('owner setup sends a private key over verified HTTPS', () => {
   assert.match(command, new RegExp(`X-Operator-Router-Key:${key}`));
   assert.match(command, /check-certificate=yes/);
   assert.match(command, /interval=2m/);
+  assert.match(command, /\/ip hotspot user add name=\$code password=\$code/);
+  assert.match(command, /operator-vouchers/);
+  assert.doesNotMatch(command, /:parse|\/import|\/ip firewall/);
+  assert.doesNotMatch(operatorConnectionScript('https://www.africannetwork.com.ng', key, false), /operator-vouchers|\/ip hotspot user add/);
   assert.throws(() => operatorConnectionScript('http://localhost', key), /requires an HTTPS/);
   assert.throws(() => operatorConnectionScript('https://localhost', 'invalid'), /Invalid router connection key/);
 });
@@ -136,12 +140,38 @@ test('operator registration, verification, and settlement preserve payment and r
     assert.equal((await heartbeat(replacement)).ok, true);
     assert.deepEqual(await ownDevice(), device);
     assert.equal((await one('SELECT count(*)::int AS count FROM routers WHERE owner_id=$1', [prepaidOwner.id])).count, 1);
+
+    await db.exec(await readFile(new URL('../supabase/migrations/20261203000001_operator_voucher_workspace.sql', import.meta.url), 'utf8'));
+    const batch = 'f0000000-0000-4000-8000-000000000001';
+    const nextCode = 'AN0123456789AB';
+    const queueBatch = (owner, codes = [nextCode]) => one(`SELECT queue_operator_vouchers($1,$2,$3,'One hour',3600,1000000,$4) AS queued`,
+      [owner.id, ownerRegistration.id, batch, codes]);
+    const sync = (hash, id = null, result = null) => one('SELECT sync_operator_vouchers($1,$2,$3) AS batch', [hash, id, result]);
+    assert.equal((await queueBatch(prepaidOwner)).queued, false);
+    assert.deepEqual((await sync(replacement)).batch, {});
+    assert.equal((await queueBatch(user)).queued, false);
+    assert.equal((await queueBatch(prepaidOwner)).queued, true);
+    assert.equal((await queueBatch(prepaidOwner)).queued, true);
+    assert.equal((await sync(key, batch, 'ready')).batch, null);
+    assert.deepEqual((await sync(replacement)).batch, { id: batch, codes: [nextCode], bytes: 1000000, seconds: 3600 });
+    assert.deepEqual((await sync(replacement, batch, 'hotspot_required')).batch, {});
+    assert.equal((await one('SELECT status FROM operator_voucher_batches WHERE id=$1', [batch])).status, 'failed');
+    assert.equal((await queueBatch(user, null)).queued, false);
+    assert.equal((await queueBatch(prepaidOwner, null)).queued, true);
+    assert.deepEqual((await sync(replacement)).batch.codes, [nextCode]);
+    assert.deepEqual((await sync(replacement, batch, 'ready')).batch, {});
+    assert.deepEqual((await sync(replacement, batch, 'voucher_failed')).batch, {});
+    assert.deepEqual(await one('SELECT status, failure FROM operator_voucher_batches WHERE id=$1', [batch]), { status: 'ready', failure: null });
+    assert.deepEqual((await sync(replacement)).batch, {});
+    assert.equal((await queueBatch(prepaidOwner, null)).queued, false);
     await db.exec('SET ROLE authenticated');
     await assert.rejects(() => db.query('SELECT * FROM operator_registrations'), /permission denied/);
     await assert.rejects(() => settle(transfer.id, 'mynita'), /permission denied/);
     await assert.rejects(() => apply('0123456789', 'unauthorized', 990000), /permission denied/);
     await assert.rejects(() => prepare(prepaidOwner, ownerRegistration), /permission denied/);
     await assert.rejects(() => heartbeat(replacement), /permission denied/);
+    await assert.rejects(() => sync(replacement), /permission denied/);
+    await assert.rejects(() => db.query('SELECT * FROM operator_voucher_batches'), /permission denied/);
   } finally {
     await db.close();
   }

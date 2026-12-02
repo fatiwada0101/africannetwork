@@ -27,7 +27,7 @@ export async function GET(request) {
   const user = await validateUserAuth(request);
   if (!user) return userUnauthorizedResponse();
   const { data, error } = await supabaseAdmin.from('operator_registrations')
-    .select(`${registrationFields},connection_key_hash,router:routers(status,last_seen_at,onboarding_status),operator_payments(${operatorPaymentFields},bank_account:market_billstack_accounts(${marketBillstackBankFields}),operator_billstack_transfers(disposition)),market_offers(title,price,enabled)`)
+    .select(`${registrationFields},voucher_sync_at,connection_key_hash,router:routers(status,last_seen_at,onboarding_status),operator_payments(${operatorPaymentFields},bank_account:market_billstack_accounts(${marketBillstackBankFields}),operator_billstack_transfers(disposition)),market_offers(title,price,enabled)`)
     .eq('user_id', user.id).order('created_at', { ascending: false });
   if (error) return reply({ error: 'Could not load registrations.' }, 503);
   const methods = [];
@@ -59,7 +59,7 @@ export async function POST(request) {
       const base = ['africannetwork.com.ng', 'www.africannetwork.com.ng'].includes(host)
         ? 'https://www.africannetwork.com.ng'
         : resolvePublicBaseUrl(request);
-      const script = operatorConnectionScript(base, key);
+      const script = operatorConnectionScript(base, key, body.voucherSync !== false);
       const { data, error } = await supabaseAdmin.rpc('prepare_operator_connection', {
         p_owner: user.id, p_registration: body.id, p_hash: hashBootstrapToken(key),
       });

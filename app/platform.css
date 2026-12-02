@@ -226,14 +226,27 @@
 .an-operator-hero { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: clamp(24px, 4vw, 52px); }
 .an-operator-hero div > p:not(.an-eyebrow) { margin-bottom: 0; }
 .an-operator-hero-icon { background: #e7f1e8; color: #0e533e; margin-right: 5%; }
-.an-owner-hero, .an-owner-content, .an-owner-toolbar { max-width: 940px; margin-inline: auto; }
+.an-owner-hero, .an-owner-content { max-width: 940px; margin-inline: auto; }
 .an-owner-hero { padding: clamp(20px, 5vw, 52px) 0 20px; }
 .an-owner-hero h1 { font-size: clamp(2rem, 5vw, 3.25rem); letter-spacing: -.055em; }
 .an-owner-hero h1 + p { margin-top: 8px; color: var(--an-muted); }
-.an-owner-toolbar { display: grid; grid-template-columns: minmax(10rem, 1fr) auto; align-items: end; gap: 12px 20px; margin-bottom: 18px; }
-.an-owner-toolbar nav { display: flex; flex-wrap: wrap; gap: 6px; }
-.an-owner-toolbar nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 7px 12px; border-radius: 8px; background: var(--an-inset); color: var(--an-link); font-size: .85rem; font-weight: 750; }
-.an-owner-toolbar nav a:hover { background: var(--an-tint); }
+.an-workbench-hero, .an-workbench { max-width: none; }
+.an-workbench { display: grid; grid-template-columns: minmax(188px, 222px) minmax(0, 1fr); gap: 20px; align-items: start; }
+.an-workbench [hidden] { display: none; }
+.an-workbench-nav { display: grid; gap: 16px; }
+.an-workbench-nav nav { display: grid; gap: 4px; }
+.an-workbench-nav nav a { display: flex; gap: 9px; align-items: center; min-height: 44px; padding: 8px 10px; border-radius: 8px; color: var(--an-muted); font-size: .88rem; font-weight: 750; }
+.an-workbench-nav nav a:is(:hover, [aria-current]) { background: var(--an-tint); color: var(--an-link); }
+.an-workbench-overview { display: grid; gap: 16px; }
+.an-workbench-callout { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 18px; padding: clamp(20px, 4vw, 34px); border: 1px solid var(--an-border); border-radius: 16px; background: var(--an-tint); }
+.an-workbench-callout p { margin-bottom: 4px; color: var(--an-muted); }
+.an-workbench-callout h2 { font-size: clamp(1.5rem, 3vw, 2.25rem); }
+.an-workbench-callout .an-button { margin-top: 10px; }
+.an-workbench-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.an-workbench-stats a { display: grid; gap: 5px; align-content: start; }
+.an-workbench-stats a:hover { border-color: var(--an-focus); }
+.an-workbench-stats svg { color: var(--an-link); }
+.an-workbench-stats span { color: var(--an-muted); font-size: .8rem; }
 .an-owner-content #voucher-tools { scroll-margin-top: 112px; }
 .an-owner-status { justify-self: start; padding: 5px 10px; border-radius: 20px; background: var(--an-inset); border: 1px solid var(--an-border); color: var(--an-muted); font-size: .76rem; font-weight: 750; }
 .an-owner-status-good { background: var(--an-tint); color: var(--an-link); }
@@ -245,8 +258,14 @@
 .an-owner-payment + .an-owner-payment { border-top: 1px solid var(--an-border); }
 .an-owner-payment p { margin-top: 4px; font-size: .82rem; }
 @media (max-width: 720px) {
-  .an-owner-toolbar { grid-template-columns: 1fr; }
-  .an-owner-toolbar nav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .an-workbench { grid-template-columns: minmax(0, 1fr); padding-bottom: 65px; }
+  .an-workbench-nav { grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+  .an-workbench-nav nav { display: grid; position: fixed; inset: auto 0 0; z-index: 30; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom)); border-top: 1px solid var(--an-border); background: var(--an-panel); }
+  .an-workbench-nav nav a { flex-direction: column; justify-content: center; gap: 3px; padding: 4px 2px; font-size: .72rem; }
+  .an-workbench-nav > a { align-self: center; max-width: 10ch; font-size: .8rem; }
+  .an-workbench-stats { grid-template-columns: 1fr; }
+  .an-workbench-stats a { grid-template-columns: auto 1fr; align-items: center; }
+  .an-workbench-stats strong { grid-column: 2; }
 }
 .an-workspace { display: grid; grid-template-columns: 212px minmax(0, 1fr); gap: 19px; align-items: start; margin-top: 23px; }
 .an-workspace-menu { position: sticky; top: 92px; padding: 13px; }

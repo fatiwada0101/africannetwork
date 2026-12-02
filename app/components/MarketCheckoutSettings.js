@@ -1,10 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { createPaymentHeaders } from '../../lib/payment-client';
 
-export default function MarketCheckoutSettings({ registration }) {
+export default function MarketCheckoutSettings({ registration, stagedBatch, onStagedBatchSaved }) {
   const offer = registration.market_offers;
   const [title, setTitle] = useState(offer?.title || '');
   const [price, setPrice] = useState(offer?.price || '');
@@ -14,6 +14,13 @@ export default function MarketCheckoutSettings({ registration }) {
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const eligible = registration.verified_at && Date.parse(registration.paid_until) > Date.now();
+
+  useEffect(() => {
+    if (!stagedBatch) return;
+    setTitle(current => current || stagedBatch.title);
+    setCodes(current => [...new Set([...current.split(/\s+/).filter(Boolean), ...stagedBatch.codes])].join('\n'));
+    setMessage('Batch added to the form. Review the offer and save to update your market stock.');
+  }, [stagedBatch]);
 
   async function save() {
     setBusy(true);
@@ -28,6 +35,7 @@ export default function MarketCheckoutSettings({ registration }) {
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
       setCodes('');
+      onStagedBatchSaved?.();
       setMessage(enabled && eligible ? 'Checkout enabled for this offer. It appears in the market when stock and payments are available.' : 'Checkout is off for this offer.');
     } catch (problem) {
       setError(problem.message || 'Could not save checkout settings.');
