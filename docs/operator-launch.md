@@ -29,7 +29,7 @@ If a checkout link fails or an order is abandoned, verify the provider status be
 
 1. Apply `20261130000004_market_billstack.sql` after the market and settlement migrations in the target Supabase project.
 2. Set `BILLSTACK_SECRET_KEY` in the server deployment environment. Set `BILLSTACK_MARKET_BANK` to a supported provider enabled on your merchant account (`9PSB`, `SAFEHAVEN`, or `PROVIDUS`). The default is `9PSB`. This guest flow avoids banks requiring government ID numbers.
-3. Register the site's HTTPS `/api/webhook/billstack` URL under **Developer → Webhooks** in BillStack. Use `BILLSTACK_MARKET_ENABLED=true` and `MARKET_CHECKOUT_ENABLED=true` to offer bank transfer at Nigerian market checkout.
+3. Register the site's HTTPS `/api/webhook/billstack` URL under **Developer → Webhooks** in BillStack. Use `BILLSTACK_MARKET_ENABLED=true` to offer bank transfer at Nigerian market checkout. `MARKET_CHECKOUT_ENABLED` controls Flutterwave and Amanata.
 4. Verify that BillStack issues a distinct account per order for the selected provider. Test an exact payment, a repeated notification, a mismatched amount, and guest order recovery before accepting public payments.
 
 Successful transfers are checked through BillStack's transaction lookup before voucher release. Match anomalous transfers under **Market Settlements** with the BillStack dashboard. Resolve refunds and deactivate used or abandoned accounts through BillStack after checking for outstanding transfers. Disabling `BILLSTACK_MARKET_ENABLED` stops new orders while the configured key still allows existing payment events to settle.
