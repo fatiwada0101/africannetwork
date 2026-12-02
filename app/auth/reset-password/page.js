@@ -67,7 +67,7 @@ function ResetPasswordForm() {
 
       setSuccess(true);
       setTimeout(() => {
-        router.push('/dashboard');
+        router.push(searchParams.get('return') === 'operators' ? '/operators/dashboard' : '/dashboard');
       }, 3000);
     } catch (err) {
       setError(err.message || 'Failed to update password. The link may have expired.');

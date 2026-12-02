@@ -58,7 +58,7 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
       <section className="an-card an-form-card an-admin-rates">
         <div><p className="an-eyebrow">Billing</p><h2>Regional payments</h2></div>
         <div className="an-grid an-grid-two">
-          <div className="an-recipient"><strong>Nigeria · Flutterwave</strong><b>{monthlyFee('NG')} / 30 days</b><span>Automatic payment confirmation</span></div>
+          <div className="an-recipient"><strong>Nigeria · BillStack bank transfer</strong><b>{monthlyFee('NG')} / 30 days</b><span>Automatic payment confirmation</span></div>
           <div className="an-recipient"><strong>Niger · Manual review</strong><b>{monthlyFee('NE')} / 30 days</b>
             {operatorBilling.NE.recipients.map(recipient => <span key={recipient.method}>{recipient.method} · {recipient.number} · {recipient.name}</span>)}
           </div>
@@ -93,7 +93,7 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
               <header className="an-admin-queue-heading">
                 <div><h3>{registration.details.businessName} · {registration.details.routerName}</h3>
                   <p>{registration.details.email} · {registration.details.city}, {operatorBilling[registration.country].country}</p></div>
-                <span className="an-tag">{!registration.verified_at ? 'Awaiting device verification' : pending?.method && pending.method !== 'flutterwave' ? 'Transfer to review' : pending ? 'Payment pending' : subscriptionStatus}</span>
+                <span className="an-tag">{!registration.verified_at ? 'Awaiting device verification' : ['mynita','amanata'].includes(pending?.method) ? 'Transfer to review' : pending ? 'Payment pending' : subscriptionStatus}</span>
               </header>
               <p>Submitted device {registration.details.deviceAddress} {registration.details.model} {registration.details.serial && ` · Serial ${registration.details.serial}`}</p>
               <p>{registration.opted_in ? 'Marketplace opt-in requested.' : 'Private operator.'} {registration.paid_until && `Paid until ${new Date(registration.paid_until).toLocaleDateString()}.`}</p>
@@ -107,7 +107,7 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
                 <button type="button" className="an-button an-button-primary" disabled={busy || !selectedRouters[registration.id]}
                   onClick={() => apply('verify-router', registration.id, selectedRouters[registration.id])}>Link verified router</button>
               </>}
-              {pending && (pending.method === 'flutterwave' ? <p>Awaiting Flutterwave confirmation for {pending.reference}.</p> : (
+              {pending && (pending.method === 'billstack' || pending.method === 'flutterwave' ? <p>Awaiting {pending.method === 'billstack' ? 'BillStack' : 'Flutterwave'} confirmation for {pending.reference}.</p> : (
                 <div className="an-manual-review">
                   <p>Verify {monthlyFee('NE', pending.amount)} in the {pending.method === 'mynita' ? 'MyNITA' : 'Amanata'} statement for reference <strong>{pending.transfer_reference}</strong>.</p>
                   <div className="an-actions">
@@ -116,6 +116,9 @@ export default function OperatorSettingsTab({ navigate, adminHeaders, routers })
                   </div>
                 </div>
               ))}
+              {registration.operator_payments?.flatMap(payment => (payment.operator_billstack_transfers || []).filter(transfer => transfer.disposition !== 'applied').map(transfer => (
+                <p className="an-note" key={transfer.session_id}>Reconcile {monthlyFee('NG', transfer.amount_kobo / 100)} in BillStack for {payment.reference}. Session {transfer.session_id} · {transfer.disposition === 'amount_mismatch' ? 'Amount mismatch' : 'Extra payment'}.</p>
+              )))}
             </article>
           );
         })}

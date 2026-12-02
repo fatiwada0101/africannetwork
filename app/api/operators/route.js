@@ -3,18 +3,25 @@ import { supabaseAdmin } from '@/lib/supabase-server.js';
 import { validateUserAuth, userUnauthorizedResponse } from '@/lib/user-auth.js';
 import { operatorBilling, operatorRegistration } from '@/app/components/operatorRegistration.js';
 import { operatorFlutterwaveKey, operatorPaymentCallback, operatorPaymentFields, operatorReferencePrefix, settleFlutterwaveOperatorPayment, verifyOperatorFlutterwave } from '@/lib/operator-billing.js';
+import { billstackBank, billstackSecret } from '@/lib/billstack.js';
+import { billstackCustomer, marketBillstackBankFields, saveBillstackAccount } from '@/lib/market-billstack.js';
 
 const registrationFields = 'id,country,details,opted_in,verified_at,paid_until,created_at';
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const reply = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
+const billstackEnabled = () => process.env.BILLSTACK_OPERATOR_ENABLED === 'true' && Boolean(billstackSecret() && billstackBank());
 
 export async function GET(request) {
   const user = await validateUserAuth(request);
   if (!user) return userUnauthorizedResponse();
   const { data, error } = await supabaseAdmin.from('operator_registrations')
-    .select(`${registrationFields},operator_payments(${operatorPaymentFields}),market_offers(title,price,enabled)`)
+    .select(`${registrationFields},operator_payments(${operatorPaymentFields},bank_account:market_billstack_accounts(${marketBillstackBankFields}),operator_billstack_transfers(disposition)),market_offers(title,price,enabled)`)
     .eq('user_id', user.id).order('created_at', { ascending: false });
-  return error ? reply({ error: 'Could not load registrations.' }, 503) : reply({ registrations: data });
+  if (error) return reply({ error: 'Could not load registrations.' }, 503);
+  const methods = [];
+  if (billstackEnabled()) methods.push('billstack');
+  if (operatorPaymentCallback() && await operatorFlutterwaveKey()) methods.push('flutterwave');
+  return reply({ registrations: data, methods });
 }
 
 export async function POST(request) {
@@ -35,7 +42,7 @@ export async function POST(request) {
       return reply({ registration: data }, 201);
     }
 
-    if (!['start-payment', 'verify-payment', 'record-transfer'].includes(body.action) || !uuid.test(body.id || '')) {
+    if (!['start-payment', 'verify-payment', 'record-transfer', 'recover-billstack'].includes(body.action) || !uuid.test(body.id || '')) {
       return reply({ error: 'Invalid registration or action.' }, 400);
     }
     const { data: registration, error } = await supabaseAdmin.from('operator_registrations')
@@ -62,6 +69,12 @@ export async function POST(request) {
     const existing = await supabaseAdmin.from('operator_payments').select(operatorPaymentFields)
       .eq('registration_id', registration.id).eq('status', 'pending').maybeSingle();
     if (existing.error) throw existing.error;
+    if (body.action === 'recover-billstack') {
+      const payment = existing.data;
+      if (payment?.method !== 'billstack') return reply({ error: 'No BillStack payment is waiting for account details.' }, 409);
+      await saveBillstackAccount(payment.reference, null, { operator_payment_id: payment.id });
+      return reply({ payment });
+    }
     if (existing.data) return reply({ payment: existing.data });
     if (registration.paid_until && Date.parse(registration.paid_until) > Date.now() + 7 * 86400000) {
       return reply({ error: 'Renewal opens seven days before your current plan expires.' }, 409);
@@ -69,14 +82,18 @@ export async function POST(request) {
 
     const manual = body.action === 'record-transfer';
     if (manual !== (registration.country === 'NE')) return reply({ error: 'Payment method is unavailable for this country.' }, 400);
-    const method = manual ? body.method : 'flutterwave';
+    const method = manual ? body.method : body.method ?? 'flutterwave';
+    if (!manual && !['flutterwave', 'billstack'].includes(method)) return reply({ error: 'Choose a supported payment method.' }, 400);
     const transfer = manual ? String(body.transferReference || '').trim().toUpperCase() : null;
     if (manual && (!['mynita', 'amanata'].includes(method) || !/^[A-Z0-9][A-Z0-9._/-]{2,99}$/.test(transfer))) {
       return reply({ error: 'Choose the transfer provider and enter its transaction reference.' }, 400);
     }
-    const key = manual ? null : await operatorFlutterwaveKey();
-    const callback = manual ? null : operatorPaymentCallback();
-    if (!manual && (!key || !callback)) return reply({ error: 'Operator Flutterwave checkout is not configured.' }, 503);
+    const customer = method === 'billstack' ? billstackCustomer(body, user.email) : null;
+    if (method === 'billstack' && !billstackEnabled()) return reply({ error: 'BillStack subscriptions are unavailable.' }, 503);
+    if (method === 'billstack' && !customer) return reply({ error: 'Enter your name and a valid Nigerian mobile number.' }, 400);
+    const key = method === 'flutterwave' ? await operatorFlutterwaveKey() : null;
+    const callback = method === 'flutterwave' ? operatorPaymentCallback() : null;
+    if (method === 'flutterwave' && (!key || !callback)) return reply({ error: 'Operator Flutterwave checkout is not configured.' }, 503);
     const region = operatorBilling[registration.country];
     const reference = `${operatorReferencePrefix}${randomUUID()}`;
     const inserted = await supabaseAdmin.from('operator_payments').insert({
@@ -86,6 +103,16 @@ export async function POST(request) {
     if (inserted.error?.code === '23514') return reply({ error: 'Payment is unavailable for this registration. Refresh to see its status.' }, 409);
     if (inserted.error) throw inserted.error;
     if (manual) return reply({ payment: inserted.data }, 201);
+    if (method === 'billstack') {
+      try { await saveBillstackAccount(reference, customer, { operator_payment_id: inserted.data.id }); }
+      catch (error) {
+        if ([401, 403, 422].includes(error.status)) {
+          await supabaseAdmin.from('operator_payments').update({ status: 'rejected' }).eq('id', inserted.data.id).eq('status', 'pending');
+        }
+        return reply({ error: 'BillStack did not return the account details. Refresh your dashboard to recover the payment.' }, 502);
+      }
+      return reply({ payment: inserted.data }, 201);
+    }
 
     const gateway = await fetch('https://api.flutterwave.com/v3/payments', {
       method: 'POST',

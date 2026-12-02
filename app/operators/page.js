@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { ArrowUpRightIcon, GlobeIcon, NetworkIcon, ShieldIcon, WalletIcon, WifiIcon } from '../components/Icons';
 import { PlatformFooter, PlatformHeader } from '../components/PlatformShell';
 import RouterModelPicker from '../components/RouterModelPicker';
@@ -20,10 +21,14 @@ const sections = [
 
 export default function OperatorPage() {
   const { user, loading } = useAuth();
+  const dashboard = usePathname() === '/operators/dashboard';
   const [fields, setFields] = useState({ country: 'NG' });
   const [registrations, setRegistrations] = useState([]);
   const [selected, setSelected] = useState('');
   const [method, setMethod] = useState('mynita');
+  const [onlineMethod, setOnlineMethod] = useState('');
+  const [onlineMethods, setOnlineMethods] = useState([]);
+  const [customer, setCustomer] = useState({ firstName: '', lastName: '', phone: '' });
   const [reference, setReference] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -48,6 +53,13 @@ export default function OperatorPage() {
     setSelected(current => list.some(item => item.id === current) ? current : returnedRegistration?.id || list[0]?.id || '');
   }
 
+  function showDashboard(result) {
+    showRegistrations(result.registrations);
+    const methods = result.methods || [];
+    setOnlineMethods(methods);
+    setOnlineMethod(current => methods.includes(current) ? current : methods[0] || '');
+  }
+
   useEffect(() => {
     if (!user?.id) {
       setRegistrations([]);
@@ -55,7 +67,7 @@ export default function OperatorPage() {
       return;
     }
     const controller = new AbortController();
-    api(null, controller.signal).then(result => showRegistrations(result.registrations)).catch(error => {
+    api(null, controller.signal).then(result => showDashboard(result)).catch(error => {
       if (!controller.signal.aborted) setError(error.message);
     });
     return () => controller.abort();
@@ -101,11 +113,14 @@ export default function OperatorPage() {
           window.location.assign(result.payment.checkout_url);
           return;
         }
-        setNotice(action === 'verify-payment' ? 'Payment confirmed.' : action === 'record-transfer' ? 'Transfer submitted for admin review.' : 'Refresh or check the pending payment below.');
+        setNotice(action === 'verify-payment' ? 'Payment confirmed.' : action === 'record-transfer' ? 'Transfer submitted for admin review.' : 'See your transfer details below.');
       }
-      showRegistrations((await api()).registrations);
+      showDashboard(await api());
     } catch (problem) {
       setError(problem.message);
+      if (action === 'start-payment') {
+        try { showDashboard(await api()); } catch {}
+      }
     } finally {
       setBusy(false);
     }
@@ -116,6 +131,7 @@ export default function OperatorPage() {
   const country = current?.country || fields.country;
   const payment = operatorBilling[country];
   const pending = current?.operator_payments?.find(item => item.status === 'pending');
+  const billstackAccount = pending?.method === 'billstack' ? pending.bank_account : null;
   const renewalOpen = !current?.paid_until || Date.parse(current.paid_until) <= Date.now() + 7 * 86400000;
   const inputProps = name => ({ name, value: fields[name] || '', onChange: change });
 
@@ -126,8 +142,14 @@ export default function OperatorPage() {
         <section className="an-operator-hero" aria-labelledby="operator-title">
           <div>
             <p className="an-eyebrow">Operator workspace</p>
-            <h1 id="operator-title">Bring your MikroTik.<br />Run your voucher business.</h1>
-            <p>Register a network, prepare your router for verification, and choose whether customers can find your Wi-Fi in the public market.</p>
+            <h1 id="operator-title">{dashboard ? 'Router owner dashboard' : 'Register your MikroTik network'}</h1>
+            <p>{dashboard ? 'Track verification, pay your subscription, and manage voucher sales for your routers.' : 'Create your own password, verify your email, and register your router for review.'}</p>
+            <div className="an-actions">
+              {user ? <Link className="an-button an-button-primary" href={dashboard ? '/operators#registration' : '/operators/dashboard'}>{dashboard ? 'Register another router' : 'Open owner dashboard'}</Link> : !loading && <>
+                <Link className="an-button an-button-primary" href="/auth?return=operators&mode=signup">Create account and password</Link>
+                <Link className="an-button an-button-secondary" href="/auth?return=operators">Owner sign in</Link>
+              </>}
+            </div>
           </div>
           <span className="an-operator-hero-icon" aria-hidden="true"><NetworkIcon size={60} /></span>
         </section>
@@ -136,14 +158,14 @@ export default function OperatorPage() {
           <aside className="an-workspace-menu an-card">
             <p className="an-eyebrow">Workspace</p>
             <nav aria-label="Operator sections">
-              {sections.map(({ href, name, icon: Icon }) => <a key={href} href={href}><Icon size={18} /> {name}</a>)}
+              {sections.map(({ href, name, icon: Icon }) => <Link key={href} href={href === '#subscription' ? '/operators/dashboard#subscription' : `/operators${href}`}><Icon size={18} /> {name}</Link>)}
               <Link href="/reseller"><ArrowUpRightIcon size={18} /> Reseller portal</Link>
               <Link href="/docs"><ArrowUpRightIcon size={18} /> Developer API</Link>
             </nav>
           </aside>
 
           <div className="an-workspace-form">
-          <form className="an-workspace-form" onSubmit={submitRegistration}>
+          {!dashboard && <form className="an-workspace-form" onSubmit={submitRegistration}>
             <section className="an-card an-form-card" id="registration" aria-labelledby="register-title">
               <div className="an-card-heading">
                 <span className="an-icon-tile"><NetworkIcon size={22} /></span>
@@ -161,7 +183,7 @@ export default function OperatorPage() {
                 <label>City or service area<input {...inputProps('city')} autoComplete="address-level2" list="operator-cities" maxLength={90} required /></label>
                 <datalist id="operator-cities">{marketCities.filter(city => city.country === fields.country).map(city => <option key={city.name} value={city.name} />)}</datalist>
               </fieldset>
-              <p className="an-note">Registrations in {registrationRegion.country} use {fields.country === 'NG' ? 'Flutterwave checkout' : 'MyNITA or Amanata, with manual admin verification'} at {monthlyFee(fields.country)} per 30 days. Your account and registration can be created before your first payment.</p>
+              <p className="an-note">Registrations in {registrationRegion.country} cost {monthlyFee(fields.country)} per 30 days. After an administrator verifies your device, pay in the owner dashboard using {fields.country === 'NG' ? 'BillStack bank transfer' : 'MyNITA or Amanata with manual admin verification'}.</p>
               <fieldset className="an-fields">
                 <legend>MikroTik device</legend>
                 <label>Router name<input {...inputProps('routerName')} placeholder="e.g. Ikeja Office" maxLength={100} required /></label>
@@ -196,15 +218,18 @@ export default function OperatorPage() {
               )}
             </section>
 
-            {user ? <button className="an-button an-button-primary" disabled={busy}>Submit router registration</button>
-              : !loading && <Link href="/auth?return=operators" className="an-button an-button-primary">Sign in or create an account</Link>}
+            {user ? <button className="an-button an-button-primary" disabled={busy || !user.email_confirmed_at}>Submit router registration</button>
+              : !loading && <Link href="/auth?return=operators&mode=signup" className="an-button an-button-primary">Create an operator account</Link>}
+            {user && !user.email_confirmed_at && <p className="an-note">Confirm your email before submitting the router registration.</p>}
+          </form>}
             {notice && <p role="status" className="an-form-status">{notice}</p>}
+            {current && !dashboard && <Link className="an-button an-button-secondary" href="/operators/dashboard">Open owner dashboard</Link>}
             {error && <p role="alert" className="an-form-error">{error}</p>}
 
             <section className="an-card an-form-card" id="subscription" aria-labelledby="subscription-title">
               <div className="an-card-heading">
                 <span className="an-icon-tile"><WalletIcon size={22} /></span>
-                <div><h2 id="subscription-title">Operator subscription</h2><p>{payment.country} · {payment.method}</p></div>
+                <div><h2 id="subscription-title">Operator subscription</h2><p>{payment.country} · {country === 'NG' ? 'Online payment' : payment.method}</p></div>
                 <div className="an-monthly"><strong>{monthlyFee(country)}</strong><span> / 30 days</span></div>
               </div>
               {registrations.length > 0 && (
@@ -214,20 +239,34 @@ export default function OperatorPage() {
                   </select>
                 </label>
               )}
-              {current ? <p className="an-note">{current.verified_at ? 'Router verified.' : 'Registration received. Awaiting router verification.'}
+              {current ? <p className="an-note">{current.verified_at ? 'Router verified.' : 'Registration received. Payment opens after African Network links and verifies your router.'}
                 {current.paid_until ? ` Subscription ${Date.parse(current.paid_until) > Date.now() ? 'active until' : 'expired on'} ${new Date(current.paid_until).toLocaleDateString()}.` : ''}
                 {current.verified_at && !current.paid_until && !pending ? ' Subscription unpaid.' : ''}
-              </p> : <p>Submit a router registration to begin.</p>}
+              </p> : <p>{user ? <>No routers registered yet. <Link href="/operators#registration">Register your MikroTik</Link>.</> : 'Sign in with your operator email and password to see your routers and payment status.'}</p>}
               {current && <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => runPayment(null)}>Refresh status</button>}
               {current?.verified_at && (pending ? (
                 <div className="an-actions">
                   {pending.method === 'flutterwave' ? <>
                     {pending.checkout_url && <a className="an-button an-button-primary" href={pending.checkout_url}>Resume Flutterwave checkout</a>}
                     <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => runPayment('verify-payment', { reference: pending.reference })}>Check Flutterwave payment</button>
-                  </> : <p>Your transfer {pending.transfer_reference} is awaiting admin review.</p>}
+                  </> : pending.method === 'billstack' ? (billstackAccount ? <div className="an-form-card">
+                    {pending.operator_billstack_transfers?.some(transfer => transfer.disposition === 'amount_mismatch') ? <p>BillStack received a different amount. Contact support with payment reference {pending.reference}.</p> : <>
+                      <p>Send exactly <strong>{monthlyFee('NG', pending.amount)}</strong> in one transfer, then refresh your payment status.</p>
+                      <div className="an-recipient"><span>{billstackAccount.bank_name} · {billstackAccount.account_name}</span><strong>{billstackAccount.account_number}</strong></div>
+                    </>}
+                  </div> : <button type="button" className="an-button an-button-secondary" disabled={busy} onClick={() => runPayment('recover-billstack')}>Recover BillStack transfer details</button>) : <p>Your transfer {pending.transfer_reference} is awaiting admin review.</p>}
                 </div>
               ) : !renewalOpen ? <p>Renewal opens seven days before your plan expires.</p> : country === 'NG' ? (
-                <button type="button" className="an-button an-button-primary" disabled={busy} onClick={() => runPayment('start-payment')}>Pay with Flutterwave</button>
+                onlineMethod ? <form className="an-form-card" onSubmit={event => { event.preventDefault(); runPayment('start-payment', { method: onlineMethod, ...(onlineMethod === 'billstack' ? customer : {}) }); }}>
+                  {onlineMethods.length > 1 && <label>Payment method<select value={onlineMethod} onChange={event => setOnlineMethod(event.target.value)}>
+                    {onlineMethods.map(value => <option value={value} key={value}>{value === 'billstack' ? 'BillStack bank transfer' : 'Flutterwave'}</option>)}
+                  </select></label>}
+                  {onlineMethod === 'billstack' && <><div className="an-grid an-grid-two">
+                    <label>First name<input autoComplete="given-name" value={customer.firstName} onChange={event => setCustomer({ ...customer, firstName: event.target.value })} required maxLength={60} /></label>
+                    <label>Last name<input autoComplete="family-name" value={customer.lastName} onChange={event => setCustomer({ ...customer, lastName: event.target.value })} required maxLength={60} /></label>
+                  </div><label>Nigerian mobile number<input type="tel" autoComplete="tel" value={customer.phone} onChange={event => setCustomer({ ...customer, phone: event.target.value })} required maxLength={22} /></label></>}
+                  <button className="an-button an-button-primary" disabled={busy}>Pay {monthlyFee('NG')} with {onlineMethod === 'billstack' ? 'BillStack' : 'Flutterwave'}</button>
+                </form> : <p>Online payment is temporarily unavailable. Refresh your status and try again.</p>
               ) : (
                 <>
                   <p>Payments through MyNITA and Amanata require manual confirmation by an administrator.</p>
@@ -244,7 +283,6 @@ export default function OperatorPage() {
                 </>
               ))}
             </section>
-          </form>
             {current && <div className="an-workspace-form" key={current.id}>
               <MarketCheckoutSettings registration={current} />
               <MarketSettlement registration={current} />

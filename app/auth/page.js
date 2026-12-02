@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '../context/AuthContext';
@@ -24,7 +24,7 @@ import {
 
 function destinationAfterAuth() {
   const params = new URLSearchParams(window.location.search);
-  if (params.get('return') === 'operators') return '/operators';
+  if (params.get('return') === 'operators') return '/operators/dashboard';
   if (params.get('return') === 'market') {
     const offer = params.get('offer');
     return offer ? `/market/checkout?offer=${encodeURIComponent(offer)}` : '/market/checkout';
@@ -47,6 +47,15 @@ export default function AuthPage() {
   const [success, setSuccess] = useState('');
   const [forgotMode, setForgotMode] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
+  const [ownerAuth, setOwnerAuth] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('return') === 'operators') {
+      setOwnerAuth(true);
+      if (params.get('mode') === 'signup') setIsLogin(false);
+    }
+  }, []);
 
   const formatPrice = (amount) =>
     '₦' +
@@ -67,11 +76,11 @@ export default function AuthPage() {
         enableGuestSession();
         router.push(destinationAfterAuth());
       } else {
-        const data = await signUp(email.trim(), password, fullName.trim());
+        const data = await signUp(email.trim(), password, fullName.trim(), ownerAuth ? `${window.location.origin}/operators/dashboard` : undefined);
         if (data?.user?.identities?.length === 0) {
           setError('An account with this email already exists.');
         } else if (data?.user && !data?.session) {
-          setSuccess('Account created! Please sign in with your credentials.');
+          setSuccess(ownerAuth ? 'Check your email to confirm your account, then sign in with the password you created.' : 'Account created! Please sign in with your credentials.');
           setIsLogin(true);
           setPassword('');
         } else {
@@ -96,7 +105,7 @@ export default function AuthPage() {
         resetEmail.trim(),
         {
           redirectTo: typeof window !== 'undefined'
-            ? `${window.location.origin}/auth/reset-password`
+            ? `${window.location.origin}/auth/reset-password${ownerAuth ? '?return=operators' : ''}`
             : undefined,
         }
       );
@@ -132,7 +141,7 @@ export default function AuthPage() {
         <div className="screen-topbar" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
           <button
             className="circle-icon-btn"
-            onClick={() => router.push('/dashboard')}
+            onClick={() => router.push(ownerAuth ? '/operators/dashboard' : '/dashboard')}
             aria-label="Back to home"
             style={{
               width: '42px',
@@ -561,7 +570,7 @@ export default function AuthPage() {
           letterSpacing: '-0.4px',
           margin: '0 0 4px',
         }}>
-          {forgotMode ? 'Reset Password' : isLogin ? 'Welcome Back' : `Join ${appName || 'African Network'}`}
+          {forgotMode ? 'Reset Password' : ownerAuth ? (isLogin ? 'Router owner sign in' : 'Create your router owner account') : isLogin ? 'Welcome Back' : `Join ${appName || 'African Network'}`}
         </h2>
 
         <p style={{
@@ -839,7 +848,7 @@ export default function AuthPage() {
                 {loading ? (
                   <span>Authenticating...</span>
                 ) : (
-                  <span>{isLogin ? 'Sign In to Account' : 'Create Free Account'}</span>
+                  <span>{ownerAuth ? (isLogin ? 'Open owner dashboard' : 'Create account and password') : isLogin ? 'Sign In to Account' : 'Create Free Account'}</span>
                 )}
               </button>
 

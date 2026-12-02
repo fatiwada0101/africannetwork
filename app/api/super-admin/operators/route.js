@@ -12,7 +12,7 @@ export async function GET(request) {
   const country = params.get('country');
   const status = params.get('status');
   let registrations = supabaseAdmin.from('operator_registrations')
-    .select(`id,details,country,opted_in,router_id,verified_at,paid_until,operator_payments(${operatorPaymentFields})`, { count: 'exact' });
+    .select(`id,details,country,opted_in,router_id,verified_at,paid_until,operator_payments(${operatorPaymentFields},operator_billstack_transfers(session_id,amount_kobo,disposition))`, { count: 'exact' });
   if (['NG', 'NE'].includes(country)) registrations = registrations.eq('country', country);
   if (status === 'unverified') registrations = registrations.is('verified_at', null);
   if (status === 'verified') registrations = registrations.not('verified_at', 'is', null);

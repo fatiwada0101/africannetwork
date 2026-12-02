@@ -22,6 +22,9 @@ test('operator registration, verification, and settlement preserve payment and r
       );
     `);
     await db.exec(await readFile(new URL('../supabase/migrations/20261130000001_operator_enrollment.sql', import.meta.url), 'utf8'));
+    for (const file of ['20261130000002_market_checkout.sql', '20261130000003_market_guest_settlement.sql', '20261130000004_market_billstack.sql', '20261130000006_operator_billstack.sql']) {
+      await db.exec(await readFile(new URL(`../supabase/migrations/${file}`, import.meta.url), 'utf8'));
+    }
     const one = async (sql, params = []) => (await db.query(sql, params)).rows[0];
     const user = await one('INSERT INTO auth.users VALUES (gen_random_uuid()) RETURNING id');
     const router = await one('INSERT INTO routers DEFAULT VALUES RETURNING id');
@@ -45,9 +48,30 @@ test('operator registration, verification, and settlement preserve payment and r
     assert.deepEqual(await settle(transfer.id, 'mynita'), first);
     assert.deepEqual((await one('SELECT subscription_expires_at AS expiry FROM routers WHERE id=$1', [router.id])).expiry, first.expiry);
     await assert.rejects(manual, /Payment is unavailable/);
+    const onlineRouter = await one(`INSERT INTO routers(onboarding_status,wg_public_key,status,last_seen_at)
+      VALUES ('active','key-two','online',now()) RETURNING id`);
+    const online = id => one(`INSERT INTO operator_payments(registration_id,reference,method,currency,amount)
+      VALUES ($1,'AN-OP-BILLSTACK','billstack','NGN',9900) RETURNING id`, [id]);
+    await assert.rejects(() => online(ng.id), /Payment is unavailable/);
+    assert.equal((await link(ng, onlineRouter)).linked, true);
+    await assert.rejects(() => online(ne.id), /Payment is unavailable/);
+    const order = await online(ng.id);
+    await db.query(`INSERT INTO market_billstack_accounts(operator_payment_id,account_reference,account_number,account_name,bank_name)
+      VALUES ($1,'R-OPERATOR','0123456789','Operator test','9PSB')`, [order.id]);
+    const apply = (number, session, amount) => one(`SELECT apply_billstack_operator_transfer('R-OPERATOR',$1,$2,$3) AS result`, [number, session, amount]);
+    assert.equal((await apply('0123456788', 'wrong-account', 990000)).result, 'unknown');
+    assert.equal((await apply('0123456789', 'underpaid', 989999)).result, 'amount_mismatch');
+    assert.equal((await one('SELECT paid_until FROM operator_registrations WHERE id=$1', [ng.id])).paid_until, null);
+    assert.equal((await apply('0123456789', 'correct-payment', 990000)).result, 'applied');
+    const subscribedUntil = (await one('SELECT subscription_expires_at FROM routers WHERE id=$1', [onlineRouter.id])).subscription_expires_at;
+    assert.ok(subscribedUntil > new Date());
+    assert.equal((await apply('0123456789', 'correct-payment', 990000)).result, 'duplicate');
+    assert.equal((await apply('0123456789', 'extra-payment', 990000)).result, 'extra_payment');
+    assert.deepEqual((await one('SELECT paid_until FROM operator_registrations WHERE id=$1', [ng.id])).paid_until, subscribedUntil);
     await db.exec('SET ROLE authenticated');
     await assert.rejects(() => db.query('SELECT * FROM operator_registrations'), /permission denied/);
     await assert.rejects(() => settle(transfer.id, 'mynita'), /permission denied/);
+    await assert.rejects(() => apply('0123456789', 'unauthorized', 990000), /permission denied/);
   } finally {
     await db.close();
   }

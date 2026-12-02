@@ -1,8 +1,8 @@
 # Operator registration and billing
 
-Operators create an account, confirm their email, and submit their MikroTik details at `/operators`. An administrator onboards the device in **Locations & Fleet**, confirms that it is the device named in the registration, and links the online WireGuard router in **Operator Payments**. An operator can pay after the router is linked.
+Operators create their own password, confirm their email, and submit their MikroTik details at `/operators`. An administrator onboards the device in **Locations & Fleet**, confirms that it is the device named in the registration, and links the online WireGuard router in **Operator Payments**. An operator can pay from `/operators/dashboard` after the router is linked.
 
-- **Nigeria** uses a dedicated Flutterwave merchant account and costs ₦9,900 per 30 days. Set `OPERATOR_FLUTTERWAVE_SECRET_KEY`, set `OPERATOR_FLUTTERWAVE_WEBHOOK_SECRET` to the merchant's webhook secret hash, and configure `https://<production-domain>/api/webhook/operator-flutterwave` on that account. Set `NEXT_PUBLIC_APP_URL` to the production HTTPS origin for the checkout return. Enable webhook retries.
+- **Nigeria** costs ₦9,900 per 30 days. Apply `20261130000006_operator_billstack.sql` and set `BILLSTACK_OPERATOR_ENABLED=true` to accept BillStack transfers on the existing merchant and production webhook. To also offer Flutterwave, configure `OPERATOR_FLUTTERWAVE_SECRET_KEY`, `OPERATOR_FLUTTERWAVE_WEBHOOK_SECRET`, the production `/api/webhook/operator-flutterwave` URL, and `NEXT_PUBLIC_APP_URL`.
 - **Niger** costs 9,900 F CFA per 30 days. Operators submit their MyNITA or Amanata transaction reference. An administrator must match the reference, recipient, currency, and amount in the provider's statement before confirming it in Operator Payments.
 - A confirmed payment adds 30 days from the later of confirmation time and current expiry. The owned router and registration are updated in the same database transaction. Existing router billing enforcement settings control the effect of an expired subscription on RouterOS.
 
