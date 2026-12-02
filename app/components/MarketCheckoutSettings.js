@@ -39,7 +39,7 @@ export default function MarketCheckoutSettings({ registration }) {
   return <section className="an-card an-form-card" id="checkout-settings">
     <div><h2>Public market checkout</h2><p>{registration.details.routerName}</p></div>
       <p>Publish a single voucher offer for this router. Upload unused codes already configured on the device, using the same code as username and password. Upload only vouchers matching this offer.</p>
-      <p>Guest checkout uses {registration.country === 'NE' ? 'Amanata with manual review in Niger' : 'Flutterwave in Nigeria'}.</p>
+      <p>Guest checkout uses {registration.country === 'NE' ? 'Amanata with manual review in Niger' : 'the payment methods African Network enables for Nigeria'}.</p>
       {!eligible && <p className="an-note">Verify the router and activate its subscription before enabling checkout.</p>}
       <div className="an-grid an-grid-two">
         <label>Offer name<input value={title} onChange={event => setTitle(event.target.value)} maxLength={80} placeholder="e.g. 24-hour Wi-Fi pass" /></label>

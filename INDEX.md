@@ -100,7 +100,7 @@ Versioned SQL is in [supabase/migrations](supabase/migrations); [scripts/schema.
 8. `20261018000001_supabase_cron_voucher_expiry.sql`: replaces the expiry RPC again with duration/name-based wall-clock checks and attempts to install/schedule a ten-minute PostgreSQL cron sweep. Extension/scheduling failures become notices, so the migration file alone does not prove the job exists remotely.
 9. `20261021000001_factory_first_login_expiry.sql` updates the expiry RPC for first-login factory vouchers. `20261024000001_supabase_cron_router_health.sql` adds the database router-health sweep.
 10. `20261121000001_zero_touch_vps_hubs.sql` adds VPS hubs and router slot allocation. `20261121000003_scale_10k_vps_subnets.sql` updates the allocator for larger hub subnets.
-11. `20261121000002_guest_wallets.sql` adds guest balances and the adjustment RPC. `20261121000002_router_billing_enforcement.sql` adds router billing and expiry pause fields. Both files share the same migration version prefix.
+11. `20261121000002_guest_wallets.sql` adds guest balances and the adjustment RPC. `20261121000004_router_billing_enforcement.sql` adds router billing and expiry pause fields.
 
 Key RPCs: `handle_new_user`, `adjust_wallet_balance`, `claim_fallback_voucher`, `expire_outdated_vouchers`, `get_admin_stats`, `transfer_wallet_balance`, `settle_monnify_payment`, `claim_monnify_fallback`, `complete_monnify_voucher`.
 

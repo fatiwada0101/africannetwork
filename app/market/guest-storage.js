@@ -86,7 +86,7 @@ export async function cachedMarketOrders() {
 
 export async function rememberMarketOrders(orders) {
   // Retain the voucher and its status. Payment links and transfer references are fetched on demand.
-  const snapshot = orders.filter(order => order.browser_order).map(({ checkout_url, transfer_reference, ...order }) => order);
+  const snapshot = orders.filter(order => order.browser_order).map(({ checkout_url, transfer_reference, bank_account, ...order }) => order);
   try { await write(cacheKey, snapshot); }
   catch { localWrite(cacheKey, JSON.stringify(snapshot)); }
 }

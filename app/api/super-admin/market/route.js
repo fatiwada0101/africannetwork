@@ -7,14 +7,18 @@ const reply = (data, status = 200) => Response.json(data, { status, headers: { '
 
 export async function GET(request) {
   if (!(await validateAdminAuth(request))) return unauthorizedResponse();
-  const [transfers, payouts] = await Promise.all([
+  const [transfers, payouts, billstack] = await Promise.all([
     supabaseAdmin.from('market_orders').select('reference,title,network,city,amount,currency,transfer_reference,created_at')
       .eq('method', 'amanata').eq('status', 'pending').not('transfer_reference', 'is', null).order('created_at').limit(50),
     supabaseAdmin.from('market_payouts').select('id,amount,currency,method,destination,status,created_at,operator_registrations(details)')
       .in('status', ['pending','processing']).order('created_at').limit(50),
+    supabaseAdmin.from('market_billstack_transfers').select('session_id,order_reference,amount_kobo,disposition,market_orders(amount,network)')
+      .neq('disposition', 'applied').order('recorded_at', { ascending: false }).limit(50),
   ]);
-  if (transfers.error || payouts.error) return reply({ error: 'Could not load market review.' }, 503);
-  return reply({ transfers: transfers.data, payouts: payouts.data });
+  if (transfers.error || payouts.error || (billstack.error && !['PGRST205', '42P01'].includes(billstack.error.code))) {
+    return reply({ error: 'Could not load market review.' }, 503);
+  }
+  return reply({ transfers: transfers.data, payouts: payouts.data, billstack: billstack.data || [] });
 }
 
 export async function POST(request) {

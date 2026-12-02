@@ -357,7 +357,7 @@ test('Optional monthly router billing enforcement toggles cleanly globally and p
   const db = new PGlite();
   try {
     await db.exec('CREATE TABLE public.routers (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT);');
-    const sql = await read('supabase/migrations/20261121000002_router_billing_enforcement.sql');
+    const sql = await read('supabase/migrations/20261121000004_router_billing_enforcement.sql');
     await db.exec(sql);
     await db.exec(sql);
     const cols = (await db.query("SELECT column_name FROM information_schema.columns WHERE table_name='routers'")).rows.map((r) => r.column_name);

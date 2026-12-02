@@ -58,6 +58,14 @@ export default function MarketSettlementsTab({ adminHeaders }) {
           </div>
         </article>)}
       </section>
+      {queue.billstack?.length > 0 && <section className="an-card an-form-card">
+        <div><h2>BillStack transfers to reconcile</h2><p>Check these transfers in BillStack. Extra payments and payments with a different amount do not release a voucher or credit the operator.</p></div>
+        {queue.billstack.map(payment => <article className="an-card an-form-card an-admin-registration" key={payment.session_id}>
+          <h3>{payment.market_orders?.network || 'Voucher order'} · {payment.disposition === 'extra_payment' ? 'Extra payment' : 'Amount mismatch'}</h3>
+          <p>Received <strong>{display(payment.amount_kobo / 100, 'NGN')}</strong> · Order total {display(payment.market_orders?.amount, 'NGN')}</p>
+          <p>BillStack session {payment.session_id}</p><p>Order {payment.order_reference}</p>
+        </article>)}
+      </section>}
       <section className="an-card an-form-card">
         <div><h2>Operator payouts</h2><p>Start a payout, send the funds using the listed provider, then record its receipt reference.</p></div>
         {!queue.payouts.length && <p className="an-empty">No open payout requests.</p>}

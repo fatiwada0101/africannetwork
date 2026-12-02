@@ -8,7 +8,7 @@ Operators create an account, confirm their email, and submit their MikroTik deta
 
 ## Staging acceptance
 
-1. Apply `supabase/migrations/20261130000001_operator_enrollment.sql` after the existing WireGuard onboarding and router billing migrations. Check migration history before applying the repository wholesale. The two existing migrations beginning with `20261121000002_` share a version prefix.
+1. Apply `supabase/migrations/20261130000001_operator_enrollment.sql` after the existing WireGuard onboarding and router billing migrations. Check migration history and the live schema before applying the repository wholesale. The router billing migration now uses `20261121000004` to distinguish it from the guest-wallet migration.
 2. With a staging Supabase project and WireGuard hub, submit a registration from a verified non-admin account. Confirm another account cannot retrieve it, then onboard and link the expected router through Super Admin.
 3. With Flutterwave sandbox credentials on a separate staging merchant, complete checkout. Check that both the webhook and the operator's **Check Flutterwave payment** action report the same expiry. Test an abandoned checkout and an invalid webhook.
 4. Submit a staging Niger transfer reference and confirm it in the admin screen. Verify that replaying the approval leaves expiry unchanged. Compare both recipient numbers with the payment accounts before accepting public transfers.
@@ -24,3 +24,12 @@ Market sales in Nigeria use the existing Flutterwave merchant and `/api/webhook/
 Market settlements track gross confirmed sales and amounts reserved or paid out per router. Operators can request a bank transfer in Nigeria or an Amanata or MyNITA payout in Niger. Admins start the payout, send funds through that provider, then record its receipt reference. Agree on how processor fees will be handled before accepting public payments.
 
 If a checkout link fails or an order is abandoned, verify the provider status before releasing a held voucher. An uncertain or pending order keeps its reservation. An Amanata order without a submitted reference can be cancelled by the buyer from the same browser.
+
+## BillStack bank transfers
+
+1. Apply `20261130000004_market_billstack.sql` after the market and settlement migrations in the target Supabase project.
+2. Set `BILLSTACK_SECRET_KEY` in the server deployment environment. Set `BILLSTACK_MARKET_BANK` to a supported provider enabled on your merchant account (`9PSB`, `SAFEHAVEN`, or `PROVIDUS`). The default is `9PSB`. This guest flow avoids banks requiring government ID numbers.
+3. Register the site's HTTPS `/api/webhook/billstack` URL under **Developer → Webhooks** in BillStack. Use `BILLSTACK_MARKET_ENABLED=true` and `MARKET_CHECKOUT_ENABLED=true` to offer bank transfer at Nigerian market checkout.
+4. Verify that BillStack issues a distinct account per order for the selected provider. Test an exact payment, a repeated notification, a mismatched amount, and guest order recovery before accepting public payments.
+
+Successful transfers are checked through BillStack's transaction lookup before voucher release. Match anomalous transfers under **Market Settlements** with the BillStack dashboard. Resolve refunds and deactivate used or abandoned accounts through BillStack after checking for outstanding transfers. Disabling `BILLSTACK_MARKET_ENABLED` stops new orders while the configured key still allows existing payment events to settle.

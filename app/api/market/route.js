@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { supabaseAdmin } from '@/lib/supabase-server.js';
 import { validateUserAuth, userUnauthorizedResponse } from '@/lib/user-auth.js';
-import { confirmMarketOrder, marketAvailable, marketCallback, marketGuestHash, marketKey, marketOrderFields, marketReference, marketTransferReference } from '@/lib/market-checkout.js';
+import { confirmMarketOrder, marketMethods, marketCallback, marketGuestHash, marketKey, marketOrderFields, marketReference, marketTransferReference } from '@/lib/market-checkout.js';
+import { billstackCustomer, marketBillstackBankFields, saveBillstackAccount } from '@/lib/market-billstack.js';
 
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const reply = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -11,10 +12,23 @@ async function listOrders(guestHash, buyerId) {
     .eq(key, value).order('created_at', { ascending: false }).limit(20);
   const reads = await Promise.all([...(guestHash ? [load('guest_hash', guestHash)] : []), ...(buyerId ? [load('buyer_id', buyerId)] : [])]);
   for (const result of reads) if (result.error) throw result.error;
-  return reads.flatMap(result => result.data).sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 20)
+  const orders = reads.flatMap(result => result.data).sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 20)
     .map(({ market_voucher_stock: stock, guest_hash, ...order }) => ({
       ...order, browser_order: Boolean(guest_hash), code: order.status === 'paid' ? stock?.code : undefined,
     }));
+  const billstack = orders.find(order => order.method === 'billstack' && order.status === 'pending');
+  if (billstack) {
+    const [account, mismatch] = await Promise.all([
+      supabaseAdmin.from('market_billstack_accounts').select(marketBillstackBankFields)
+        .eq('order_reference', billstack.reference).maybeSingle(),
+      supabaseAdmin.from('market_billstack_transfers').select('session_id')
+        .eq('order_reference', billstack.reference).eq('disposition', 'amount_mismatch').limit(1),
+    ]);
+    if (account.error || mismatch.error) throw account.error || mismatch.error;
+    billstack.bank_account = account.data;
+    billstack.amount_mismatch = mismatch.data.length > 0;
+  }
+  return orders;
 }
 
 async function existingBuyer(request) {
@@ -26,13 +40,14 @@ export async function GET(request) {
     const params = new URL(request.url).searchParams;
     if (params.has('orders')) return reply({ orders: await listOrders(marketGuestHash(request), (await existingBuyer(request))?.id) });
     const country = params.get('country') === 'NE' ? 'NE' : 'NG';
-    if (!(await marketAvailable(country))) return reply({ offers: [], available: false });
+    const methods = await marketMethods(country);
+    if (!methods.length) return reply({ offers: [], available: false, methods });
     const result = await supabaseAdmin.rpc('list_market_offers', {
       p_country: country, p_city: (params.get('city') || '').trim().slice(0, 90),
       p_offer: uuid.test(params.get('offer') || '') ? params.get('offer') : null,
     });
     if (result.error) throw result.error;
-    return reply({ offers: result.data, available: true });
+    return reply({ offers: result.data, available: true, methods });
   } catch {
     return reply({ error: 'The voucher market is temporarily unavailable.' }, 503);
   }
@@ -57,22 +72,34 @@ async function settings(request, input) {
 
 async function start(input, guestHash) {
   const country = input.country;
+  const method = input.method ?? (country === 'NE' ? 'amanata' : 'flutterwave');
   const email = typeof input.email === 'string' ? input.email.trim().toLowerCase() : '';
   if (!['NG', 'NE'].includes(country) || !uuid.test(input.id || '') || !Number.isInteger(input.price) || input.price < 50 || input.price > 100000
     || (country === 'NG' && (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)))) {
-    return reply({ error: 'Choose a valid offer and enter a receipt email for Flutterwave.' }, 400);
+    return reply({ error: 'Choose a valid offer and enter a receipt email for Nigerian payments.' }, 400);
   }
-  if (!(await marketAvailable(country))) return reply({ error: 'Market checkout is unavailable.' }, 503);
-  const key = country === 'NG' ? await marketKey() : null;
-  if (country === 'NG' && !key) return reply({ error: 'Flutterwave is unavailable.' }, 503);
+  if (!(await marketMethods(country)).includes(method)) return reply({ error: 'This payment method is unavailable.' }, 503);
+  const customer = method === 'billstack' ? billstackCustomer(input, email) : null;
+  if (method === 'billstack' && !customer) return reply({ error: 'Enter your name and a valid Nigerian mobile number for bank transfer.' }, 400);
   const reference = `AN-MKT-${randomUUID()}`;
-  const reserved = await supabaseAdmin.rpc('reserve_guest_market_voucher', {
-    p_guest: guestHash, p_offer: input.id, p_reference: reference, p_expected_price: input.price, p_country: country,
-  });
+  const reservation = { p_guest: guestHash, p_offer: input.id, p_reference: reference, p_expected_price: input.price };
+  const reserved = method === 'billstack' ? await supabaseAdmin.rpc('reserve_billstack_market_voucher', reservation)
+    : await supabaseAdmin.rpc('reserve_guest_market_voucher', { ...reservation, p_country: country });
   if (reserved.error?.code === '23505') return reply({ error: 'You already have a pending order. Use your market orders below.' }, 409);
   if (reserved.error) throw reserved.error;
   if (!reserved.data) return reply({ error: 'This offer is unavailable or its price has changed.' }, 409);
-  if (country === 'NE') return reply({ orders: await listOrders(guestHash) }, 201);
+  if (method === 'billstack') {
+    try { await saveBillstackAccount(reference, customer); }
+    catch (error) {
+      // These responses definitively reject the create request. Leave uncertain outcomes recoverable by order reference.
+      if ([401, 403, 422].includes(error.status)) {
+        await supabaseAdmin.from('market_orders').update({ status: 'rejected' }).eq('reference', reference).eq('status', 'pending');
+      }
+      return reply({ error: 'The transfer account is unavailable. Check your market orders before retrying.' }, 502);
+    }
+  }
+  if (method !== 'flutterwave') return reply({ orders: await listOrders(guestHash) }, 201);
+  const key = await marketKey();
   const response = await fetch('https://api.flutterwave.com/v3/payments', {
     method: 'POST', signal: AbortSignal.timeout(12000),
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
@@ -101,6 +128,13 @@ export async function POST(request) {
     if (!guestHash) return reply({ error: 'Enable browser storage to recover your guest checkout.' }, 400);
     if (input.action === 'buy') return await start(input, guestHash);
     if (!marketReference.test(input.reference || '')) return reply({ error: 'Invalid order.' }, 400);
+    if (input.action === 'billstack-recover') {
+      const orders = await listOrders(guestHash);
+      const order = orders.find(item => item.reference === input.reference && item.method === 'billstack' && item.status === 'pending');
+      if (!order) return reply({ orders });
+      if (!order.bank_account) await saveBillstackAccount(order.reference);
+      return reply({ orders: await listOrders(guestHash) });
+    }
     if (input.action === 'verify') {
       const legacy = await existingBuyer(request);
       const order = await confirmMarketOrder(input.reference, { guestHash })

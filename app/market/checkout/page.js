@@ -10,6 +10,8 @@ import { cachedMarketOrders, marketGuestToken, rememberMarketOrders } from '../g
 
 const amanata = operatorBilling.NE.recipients.find(item => item.method === 'Amanata');
 const priceLabel = (amount, currency) => monthlyFee(currency === 'XOF' ? 'NE' : 'NG', amount);
+const paymentLabels = { amanata: 'Amanata', flutterwave: 'Flutterwave', billstack: 'Bank transfer (BillStack)' };
+const paymentActions = { amanata: 'Continue with Amanata', flutterwave: 'Pay with Flutterwave', billstack: 'Get bank transfer details' };
 
 async function requestMarket(body, signal) {
   const token = await marketGuestToken();
@@ -32,6 +34,9 @@ export default function MarketCheckout() {
   const [orders, setOrders] = useState([]);
   const [connected, setConnected] = useState(false);
   const [email, setEmail] = useState('');
+  const [methods, setMethods] = useState([]);
+  const [method, setMethod] = useState('');
+  const [customer, setCustomer] = useState({ firstName: '', lastName: '', phone: '' });
   const [transfer, setTransfer] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -53,7 +58,13 @@ export default function MarketCheckout() {
       .then(async response => {
         if (!response.ok) throw new Error('Could not load this offer.');
         return response.json();
-      }).then(data => { if (!abort.signal.aborted) setOffer(data.offers.find(item => item.id === id) || null); })
+      }).then(data => {
+        if (abort.signal.aborted) return;
+        setOffer(data.offers.find(item => item.id === id) || null);
+        const available = data.methods ?? [country === 'NE' ? 'amanata' : 'flutterwave'];
+        setMethods(available);
+        setMethod(available[0] || '');
+      })
       .catch(problem => { if (!abort.signal.aborted) setError(problem.message); })
       .finally(() => { if (!abort.signal.aborted) setLoading(false); });
     return () => abort.abort();
@@ -87,12 +98,24 @@ export default function MarketCheckout() {
         {offer ? <>
           <div className="an-checkout-total"><div><h2>{offer.title}</h2><p>{offer.network} · {offer.city}</p></div><strong>{priceLabel(offer.price, offer.currency)}</strong></div>
           <p>Check coverage for the listed network before paying.</p>
-          {connected && !pending && <form className="an-form-card" onSubmit={event => {
+          {connected && !pending && method && <form className="an-form-card" onSubmit={event => {
             event.preventDefault();
-            act({ action: 'buy', id: offer.id, price: offer.price, country: offer.country, email });
+            act({ action: 'buy', id: offer.id, price: offer.price, country: offer.country, method, email,
+              ...(method === 'billstack' ? customer : {}) });
           }}>
+            {methods.length > 1 && <label>Payment method<select value={method} onChange={event => setMethod(event.target.value)}>
+              {methods.map(value => <option key={value} value={value}>{paymentLabels[value]}</option>)}
+            </select></label>}
             {offer.country === 'NG' && <label>Receipt email<input type="email" value={email} onChange={event => setEmail(event.target.value)} maxLength={160} required /></label>}
-            <button className="an-button an-button-primary" disabled={busy}>{offer.country === 'NE' ? 'Continue with Amanata' : 'Pay with Flutterwave'}</button>
+            {method === 'billstack' && <>
+              <div className="an-grid an-grid-two">
+                <label>First name<input autoComplete="given-name" value={customer.firstName} onChange={event => setCustomer({ ...customer, firstName: event.target.value })} maxLength={60} required /></label>
+                <label>Last name<input autoComplete="family-name" value={customer.lastName} onChange={event => setCustomer({ ...customer, lastName: event.target.value })} maxLength={60} required /></label>
+              </div>
+              <label>Nigerian mobile number<input type="tel" autoComplete="tel" value={customer.phone} onChange={event => setCustomer({ ...customer, phone: event.target.value })} maxLength={22} required /></label>
+              <p>BillStack uses your name, email and phone number to create the bank account for this order.</p>
+            </>}
+            <button className="an-button an-button-primary" disabled={busy}>{paymentActions[method]}</button>
           </form>}
           {pending && <p>Complete or review your pending order below.</p>}
         </> : offerId && !loading && <p>This offer is currently unavailable.</p>}
@@ -119,6 +142,14 @@ export default function MarketCheckout() {
                   }}>Cancel unpaid order</button>
                 </div>
               </form>
+            ) : order.method === 'billstack' ? (
+              order.bank_account ? <div className="an-form-card">
+                {order.amount_mismatch ? <p className="an-note">We received a different amount. Contact African Network support with your transfer receipt and order reference {order.reference}.</p> : <>
+                  <p>Send exactly <strong>{priceLabel(order.amount, order.currency)}</strong> in one transfer. Keep your receipt, then refresh your order to see the voucher.</p>
+                  <div className="an-recipient"><span>{order.bank_account.bank_name} · {order.bank_account.account_name}</span><strong>{order.bank_account.account_number}</strong></div>
+                </>}
+                <button className="an-button an-button-secondary" disabled={busy} onClick={() => act(null)}>Check transfer status</button>
+              </div> : <button className="an-button an-button-secondary" disabled={busy} onClick={() => act({ action: 'billstack-recover', reference: order.reference })}>Recover bank transfer details</button>
             ) : <div className="an-actions">
               {order.checkout_url && <a className="an-button an-button-secondary" href={order.checkout_url}>Resume payment</a>}
               <button className="an-button an-button-secondary" disabled={busy} onClick={() => act({ action: 'verify', reference: order.reference })}>Check payment</button>

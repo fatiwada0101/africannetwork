@@ -1,7 +1,32 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { createHmac } from 'node:crypto';
 import { PGlite } from '@electric-sql/pglite';
+import { parseBillstackPayment, verifyBillstackWebhook } from '../lib/billstack.js';
+
+test('BillStack signatures bind the original body and transaction lookup must match the order account', () => {
+  const now = 1796230000000;
+  const timestamp = String(now / 1000);
+  const raw = Buffer.from('{ "event": "PAYMENT_NOTIFICATION" }');
+  const key = 'test-secret';
+  const signature = createHmac('sha256', key).update(`${timestamp}.`).update(raw).digest('hex');
+  const headers = new Headers({ 'x-wiaxy-timestamp': timestamp, 'x-wiaxy-signature-256': signature });
+  assert.equal(verifyBillstackWebhook(raw, headers, key, now), true);
+  assert.equal(verifyBillstackWebhook(Buffer.from('{}'), headers, key, now), false);
+  assert.equal(verifyBillstackWebhook(raw, headers, key, now + 301000), false);
+  headers.delete('x-wiaxy-signature-256');
+  headers.set('x-wiaxy-signature', signature);
+  assert.equal(verifyBillstackWebhook(raw, headers, key, now), false);
+  const account = { account_reference: 'R-ACCOUNT', account_number: '0123456789' };
+  const payment = { status: 'SUCCESS', method: 'TRANSFER', reference: 'R-ACCOUNT', nuban: '0123456789',
+    session_id: 'session-1', transaction_ref: 'session-1', amount: '499.99' };
+  assert.equal(parseBillstackPayment(payment, account, 'session-1').p_amount_kobo, 49999);
+  for (const change of [{ reference: 'R-OTHER' }, { nuban: '1111111111' }, { session_id: 'session-2' },
+    { status: 'PENDING' }, { currency: 'USD' }, { amount: '500.001' }]) {
+    assert.equal(parseBillstackPayment({ ...payment, ...change }, account, 'session-1'), null);
+  }
+});
 
 test('market settings and voucher reservations are isolated by owner, offer and buyer', async () => {
   const db = new PGlite();
@@ -75,7 +100,7 @@ test('guest market sales and payout balances stay isolated by router and payment
       CREATE TABLE operator_payments(transfer_reference text, method text, status text);
       INSERT INTO operator_payments VALUES ('old-ref','amanata','paid'), ('next-ref','amanata','pending');
     `);
-    for (const name of ['20261130000002_market_checkout.sql', '20261130000003_market_guest_settlement.sql']) {
+    for (const name of ['20261130000002_market_checkout.sql', '20261130000003_market_guest_settlement.sql', '20261130000004_market_billstack.sql']) {
       await db.exec(await readFile(new URL(`../supabase/migrations/${name}`, import.meta.url), 'utf8'));
     }
     const one = async (sql, args = []) => (await db.query(sql, args)).rows[0];
@@ -88,7 +113,7 @@ test('guest market sales and payout balances stay isolated by router and payment
       assert.equal((await one("SELECT save_market_offer($1,$2,'Day pass',$3,true,$4) AS enabled", [owner,id,price,codes])).enabled, true);
       return id;
     }
-    const ng = await enroll('NG', 500, ['NG_CODE']);
+    const ng = await enroll('NG', 500, ['NG_CODE','BILLSTACK_ONE','BILLSTACK_TWO']);
     const ne = await enroll('NE', 750, ['NE_CODE_ONE','NE_CODE_TWO']);
     assert.equal((await one("SELECT currency FROM list_market_offers('NE','')")).currency, 'XOF');
     const guest = 'a'.repeat(64);
@@ -108,6 +133,19 @@ test('guest market sales and payout balances stay isolated by router and payment
     const payout = async (user, offer, amount, method) => (await one("SELECT request_market_payout($1,$2,$3,$4,'Test destination') AS id", [user,offer,amount,method])).id;
     const totals = (id) => one('SELECT earned::int,reserved::int,paid::int FROM market_settlement_totals($1)', [id]);
     assert.deepEqual(await totals(ng), { earned: 0, reserved: 0, paid: 0 });
+    const reserveBillstack = (token, offer, reference, price) => one('SELECT reserve_billstack_market_voucher($1,$2,$3,$4) AS price', [token,offer,reference,price]);
+    const billstackOrder = 'AN-MKT-billstack';
+    assert.equal((await reserveBillstack('b'.repeat(64), ne, billstackOrder, 750)).price, null);
+    assert.equal((await reserveBillstack('b'.repeat(64), ng, billstackOrder, 500)).price, 500);
+    await db.query("INSERT INTO market_billstack_accounts VALUES ($1,'R-ACCOUNT','0123456789','Test Buyer','Test Bank')", [billstackOrder]);
+    const apply = (account, number, ref, kobo) => one('SELECT apply_billstack_market_transfer($1,$2,$3,$4) AS result', [account,number,ref,kobo]);
+    assert.equal((await apply('R-ACCOUNT','0123456788','s1',50000)).result, 'unknown');
+    assert.equal((await apply('R-ACCOUNT','0123456789','s1',49999)).result, 'amount_mismatch');
+    assert.deepEqual(await totals(ng), { earned: 0, reserved: 0, paid: 0 });
+    assert.equal((await apply('R-ACCOUNT','0123456789','s1',50000)).result, 'duplicate');
+    assert.equal((await apply('R-ACCOUNT','0123456789','s2',50000)).result, 'applied');
+    assert.equal((await apply('R-ACCOUNT','0123456789','s3',50000)).result, 'extra_payment');
+    assert.deepEqual(await totals(ng), { earned: 500, reserved: 0, paid: 0 });
     assert.equal(await payout(outsider, ne, 100, 'amanata'), null);
     assert.equal(await payout(owner, ne, 100, 'bank_transfer'), null);
     assert.equal(await payout(owner, ne, 751, 'amanata'), null);
@@ -122,6 +160,8 @@ test('guest market sales and payout balances stay isolated by router and payment
     await db.exec('SET ROLE anon');
     await assert.rejects(() => totals(ne), /permission denied/);
     await assert.rejects(() => db.query('SELECT * FROM market_orders'), /permission denied/);
+    await assert.rejects(() => db.query('SELECT * FROM market_billstack_accounts'), /permission denied/);
+    await assert.rejects(() => apply('R-ACCOUNT','0123456789','s4',50000), /permission denied/);
   } finally {
     await db.close();
   }
