@@ -28,6 +28,16 @@ Market settlements track gross confirmed sales and amounts reserved or paid out 
 
 If a checkout link fails or an order is abandoned, verify the provider status before releasing a held voucher. An uncertain or pending order keeps its reservation. An Amanata order without a submitted reference can be cancelled by the buyer from the same browser.
 
+## Voucher operations, staff, and router tools
+
+Apply `20261203000006_operator_management.sql` after `20261203000003_market_stock_integrity.sql`. Owners with an already-connected RouterOS 7.16+ device should choose **Enable voucher sync** under **Router** and run the newly generated command once. This installs or updates the African Network HotSpot profile hook so first login is recorded. Keep the router clock synchronized before using elapsed-time plans.
+
+In **Vouchers**, owners can save plans, choose time that counts only while connected or starts at first login, review first-use and usage status, and queue bulk revoke or delete changes. The router must check in to apply queued changes. A voucher tied to a pending or paid public-market order cannot be revoked or deleted. Owners can use browser printing, download QR/PDF tickets, print to compatible BLE ESC/POS printers, or run the downloaded network-printer helper on a computer on the same private network as a printer on port 9100. Web Bluetooth support depends on the browser and printer; PDF and the local network helper are alternatives.
+
+The **Sales** view filters confirmed market sales by date, offer, and voucher issuer and exports a PDF report. In **Router**, owners can create per-router seller or report-viewer access for an existing verified account. Sellers create and print vouchers and view reports; viewers can review activity and reports. Billing, checkout, staff changes, and voucher revocation stay with the owner.
+
+The captive portal editor previews and downloads a MikroTik-compatible `login.html`; the owner uploads it to the HotSpot folder in WinBox and tests it before use. WinBox details are copied for a private router/VPN address. WebFig and SSH links are offered only for private IPv4 addresses. Do not expose router management ports to the public internet; use the local network or a private VPN such as WireGuard.
+
 ## BillStack bank transfers
 
 1. Apply `20261130000004_market_billstack.sql` after the market and settlement migrations in the target Supabase project.

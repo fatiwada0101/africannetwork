@@ -26,15 +26,26 @@ async function operatorContact(user) {
 export async function GET(request) {
   const user = await validateUserAuth(request);
   if (!user) return userUnauthorizedResponse();
-  const { data, error } = await supabaseAdmin.from('operator_registrations')
-    .select(`${registrationFields},voucher_sync_at,connection_key_hash,router:routers(status,last_seen_at,onboarding_status),operator_payments(${operatorPaymentFields},bank_account:market_billstack_accounts(${marketBillstackBankFields}),operator_billstack_transfers(disposition)),market_offers(title,price,enabled)`)
-    .eq('user_id', user.id).order('created_at', { ascending: false });
+  const [{ data, error }, shared] = await Promise.all([
+    supabaseAdmin.from('operator_registrations')
+      .select(`${registrationFields},voucher_sync_at,voucher_tools_at,portal_config,connection_key_hash,router:routers(status,last_seen_at,onboarding_status),operator_payments(${operatorPaymentFields},bank_account:market_billstack_accounts(${marketBillstackBankFields}),operator_billstack_transfers(disposition)),market_offers(title,price,enabled)`)
+      .eq('user_id', user.id).order('created_at', { ascending: false }),
+    supabaseAdmin.from('operator_router_staff')
+      .select('role,registration:operator_registrations(id,country,details,verified_at,paid_until,voucher_sync_at,voucher_tools_at,router:routers(status,last_seen_at,onboarding_status))')
+      .eq('user_id', user.id),
+  ]);
   if (error) return reply({ error: 'Could not load registrations.' }, 503);
+  if (shared.error) return reply({ error: 'Could not load shared routers.' }, 503);
   const methods = [];
   if (billstackEnabled()) methods.push('billstack');
   if (operatorPaymentCallback() && await operatorFlutterwaveKey()) methods.push('flutterwave');
   const billingContact = methods.includes('billstack') ? await operatorContact(user).catch(() => null) : null;
-  const registrations = data.map(({ connection_key_hash, ...row }) => ({ ...row, connectionPrepared: Boolean(connection_key_hash) }));
+  const registrations = data.map(({ connection_key_hash, ...row }) => ({ ...row, role: 'owner', connectionPrepared: Boolean(connection_key_hash) }));
+  for (const { role, registration } of shared.data) {
+    if (!registration) continue;
+    const { details, ...router } = registration;
+    registrations.push({ ...router, role, details: { routerName: details.routerName, businessName: details.businessName, city: details.city } });
+  }
   return reply({ registrations, methods, billingContact });
 }
 

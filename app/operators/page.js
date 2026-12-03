@@ -13,6 +13,8 @@ import OperatorConnectionCard from './OperatorConnectionCard';
 import OperatorPaymentHistory from './OperatorPaymentHistory';
 import OperatorVouchers from './OperatorVouchers';
 import { OperatorOverview, OperatorWorkspaceNav, workspaceSection } from './OperatorWorkspaceNav';
+import { OperatorSalesReport, OperatorStaff } from './OperatorManagement';
+import OperatorRouterTools from './OperatorRouterTools';
 import { marketCities, monthlyFee, operatorBilling, operatorRegistration } from '../components/operatorRegistration';
 import { useAuth } from '../context/AuthContext';
 import { supabase } from '../../lib/supabase';
@@ -180,6 +182,8 @@ export default function OperatorPage() {
   }
 
   const current = registrations.find(item => item.id === selected);
+  const isOwner = !current?.role || current.role === 'owner';
+  const visibleWorkspace = !isOwner && ['connection','subscription'].includes(workspace) ? 'overview' : workspace;
   const registrationRegion = operatorBilling[fields.country];
   const country = current?.country || fields.country;
   const payment = operatorBilling[country];
@@ -216,7 +220,7 @@ export default function OperatorPage() {
 
   async function prepareConnection(voucherSync) {
     const result = await api({ action: 'prepare-router-connection', id: selected, voucherSync });
-    setRegistrations(list => list.map(item => item.id === selected ? { ...item, connectionPrepared: true, voucher_sync_at: null } : item));
+    setRegistrations(list => list.map(item => item.id === selected ? { ...item, connectionPrepared: true, voucher_sync_at: null, voucher_tools_at: null } : item));
     return result;
   }
 
@@ -257,7 +261,7 @@ export default function OperatorPage() {
         </section>
 
         <div className={dashboard ? `an-owner-content${current ? ' an-workbench' : ''}` : 'an-workspace'}>
-          {dashboard && current && <OperatorWorkspaceNav section={workspace} selected={selected} registrations={registrations} changeRouter={selectRouter} />}
+          {dashboard && current && <OperatorWorkspaceNav section={visibleWorkspace} selected={selected} registrations={registrations} changeRouter={selectRouter} isOwner={isOwner} />}
           {!dashboard && <aside className="an-workspace-menu an-card">
             <p className="an-eyebrow">Workspace</p>
             <nav aria-label="Operator sections">
@@ -331,15 +335,16 @@ export default function OperatorPage() {
             {error && <p role="alert" className="an-form-error">{error}</p>}
 
             {dashboard && current && <>
-              <div hidden={workspace !== 'overview'}><OperatorOverview registration={current} online={online} pending={pending} prepaid={prepaid} /></div>
-              <div hidden={workspace !== 'connection'}><OperatorConnectionCard key={current.id} registration={current} online={online} prepaid={prepaid} prepare={prepareConnection} refresh={() => runPayment(null)} /></div>
-              <div hidden={workspace !== 'vouchers'}><OperatorVouchers key={current.id} registration={current} active={workspace === 'vouchers'} onStageForMarket={batch => {
+              <div hidden={visibleWorkspace !== 'overview'}><OperatorOverview registration={current} online={online} pending={pending} prepaid={prepaid} isOwner={isOwner} /></div>
+              {isOwner && <div className="an-workspace-form" key={current.id} hidden={visibleWorkspace !== 'connection'}><OperatorConnectionCard registration={current} online={online} prepaid={prepaid} prepare={prepareConnection} refresh={() => runPayment(null)} />
+                <OperatorRouterTools registration={current} /><OperatorStaff registration={current} active={visibleWorkspace === 'connection'} /></div>}
+              <div hidden={visibleWorkspace !== 'vouchers'}><OperatorVouchers key={current.id} registration={current} active={visibleWorkspace === 'vouchers'} onStageForMarket={batch => {
                 setMarketBatch({ ...batch, registrationId: current.id });
                 window.location.hash = 'voucher-tools';
               }} /></div>
             </>}
 
-            <div className="an-workspace-form" hidden={dashboard && current && workspace !== 'subscription'}>
+            <div className="an-workspace-form" hidden={(dashboard && current && visibleWorkspace !== 'subscription') || !isOwner}>
             {showBillingContact && <form className="an-card an-form-card" id="owner-contact" onSubmit={saveBillingContact}>
               <div><h2>Owner contact details</h2><p>Save this once so BillStack can create a transfer account when you pay.</p></div>
               <div className="an-grid an-grid-two">
@@ -413,9 +418,10 @@ export default function OperatorPage() {
             </section>
             {dashboard && current && <OperatorPaymentHistory registration={current} />}
             </div>
-            {dashboard && current && <div className="an-workspace-form" id="voucher-tools" key={current.id} hidden={workspace !== 'voucher-tools'}>
-              <MarketCheckoutSettings registration={current} stagedBatch={marketBatch?.registrationId === current.id ? marketBatch : null} onStagedBatchSaved={() => setMarketBatch(null)} />
-              <MarketSettlement registration={current} />
+            {dashboard && current && <div className="an-workspace-form" id="voucher-tools" key={current.id} hidden={visibleWorkspace !== 'voucher-tools'}>
+              {isOwner && <><MarketCheckoutSettings registration={current} stagedBatch={marketBatch?.registrationId === current.id ? marketBatch : null} onStagedBatchSaved={() => setMarketBatch(null)} />
+              <MarketSettlement registration={current} /></>}
+              <OperatorSalesReport registration={current} active={visibleWorkspace === 'voucher-tools'} />
             </div>}
           </div>
         </div>

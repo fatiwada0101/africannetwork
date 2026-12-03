@@ -11,7 +11,7 @@ export default function OperatorConnectionCard({ registration, online, prepaid, 
   const [busy, setBusy] = useState(false);
   const selfService = registration.router?.onboarding_status === 'operator_polling';
   const canPrepare = (!registration.verified_at && prepaid) || selfService;
-  const needsUpdate = selfService && online && !registration.voucher_sync_at;
+  const needsUpdate = selfService && online && !registration.voucher_tools_at;
 
   async function createSetup(voucherSync = true) {
     haptic();
@@ -41,7 +41,7 @@ export default function OperatorConnectionCard({ registration, online, prepaid, 
       <p>Voucher sync requires RouterOS 7.16 or later and an enabled HotSpot. If HTTPS fails, check the router’s internet connection, clock, and trusted certificates.</p>
     </details>
     {canPrepare && <>
-      {!script && (!online || needsUpdate) && <p>{needsUpdate ? 'Update the setup command once to send voucher batches from this workspace.' : 'Connect from WinBox to check the connection and sync voucher batches. Your existing hotspot and firewall settings stay in place.'}</p>}
+      {!script && (!online || needsUpdate) && <p>{needsUpdate ? 'Run the updated setup command once to enable usage reports, elapsed plans, and voucher management.' : 'Connect from WinBox to check the connection and sync voucher batches. Your existing hotspot and firewall settings stay in place.'}</p>}
       <div className="an-actions">
         {!script && (!online || needsUpdate) && <button type="button" className="an-button an-button-primary" disabled={busy} onClick={() => createSetup()}>{busy ? 'Preparing setup…' : needsUpdate ? 'Enable voucher sync' : registration.connectionPrepared ? 'Generate new setup command' : 'Connect this router'}</button>}
         <button type="button" className="an-button an-button-secondary" onClick={refresh}>Check connection</button>

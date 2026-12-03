@@ -15,6 +15,12 @@ test('owner setup sends a private key over verified HTTPS', () => {
   assert.match(command, /interval=2m/);
   assert.match(command, /\/ip hotspot user add name=\$code password=\$code/);
   assert.match(command, /operator-vouchers/);
+  assert.match(command, /user profile set \$managedProfile on-login=/,
+    'rerunning setup refreshes the managed profile hook for existing routers');
+  assert.match(command, /comment~"\^AN2,\.\*,elapsed,"/,
+    'elapsed expiry uses a RouterOS-compatible comment pattern');
+  assert.match(command, /\$state = "expired".*\/ip hotspot user remove \$row/,
+    'expired router users are cleaned up after their status is captured');
   assert.doesNotMatch(command, /:parse|\/import|\/ip firewall/);
   assert.doesNotMatch(operatorConnectionScript('https://www.africannetwork.com.ng', key, false), /operator-vouchers|\/ip hotspot user add/);
   assert.throws(() => operatorConnectionScript('http://localhost', key), /requires an HTTPS/);
@@ -29,7 +35,11 @@ test('operator registration, verification, and settlement preserve payment and r
       CREATE ROLE anon;
       CREATE ROLE authenticated;
       CREATE ROLE service_role BYPASSRLS;
-      CREATE TABLE auth.users(id uuid PRIMARY KEY);
+      CREATE TABLE auth.users(
+        id uuid PRIMARY KEY,
+        email text UNIQUE DEFAULT (gen_random_uuid()::text || '@example.test'),
+        email_confirmed_at timestamptz DEFAULT now()
+      );
       CREATE TABLE public.routers(
         id uuid PRIMARY KEY DEFAULT gen_random_uuid(), onboarding_status text DEFAULT 'pending',
         wg_public_key text, is_active boolean DEFAULT true, status text DEFAULT 'offline',
@@ -43,7 +53,7 @@ test('operator registration, verification, and settlement preserve payment and r
       await db.exec(await readFile(new URL(`../supabase/migrations/${file}`, import.meta.url), 'utf8'));
     }
     const one = async (sql, params = []) => (await db.query(sql, params)).rows[0];
-    const user = await one('INSERT INTO auth.users VALUES (gen_random_uuid()) RETURNING id');
+    const user = await one('INSERT INTO auth.users(id) VALUES (gen_random_uuid()) RETURNING id');
     const router = await one('INSERT INTO routers DEFAULT VALUES RETURNING id');
     const register = country => one(`INSERT INTO operator_registrations(user_id,country,details)
       VALUES ($1,$2,jsonb_build_object('routerName',$2::text,'deviceAddress','192.168.88.1')) RETURNING id`, [user.id,country]);
@@ -87,7 +97,7 @@ test('operator registration, verification, and settlement preserve payment and r
     assert.deepEqual((await one('SELECT paid_until FROM operator_registrations WHERE id=$1', [ng.id])).paid_until, subscribedUntil);
 
     await db.exec(await readFile(new URL('../supabase/migrations/20261130000007_operator_billstack_prepayment.sql', import.meta.url), 'utf8'));
-    const prepaidOwner = await one('INSERT INTO auth.users VALUES (gen_random_uuid()) RETURNING id');
+    const prepaidOwner = await one('INSERT INTO auth.users(id) VALUES (gen_random_uuid()) RETURNING id');
     const prepaid = await one(`INSERT INTO operator_registrations(user_id,country,details)
       VALUES ($1,'NG','{"routerName":"Prepaid router","deviceAddress":"192.168.88.2"}') RETURNING id`, [prepaidOwner.id]);
     const startPrepayment = (reference, method) => one(`INSERT INTO operator_payments(registration_id,reference,method,currency,amount)
@@ -195,6 +205,68 @@ test('operator registration, verification, and settlement preserve payment and r
     assert.ok((await settle(failedFlutterwave.id, 'flutterwave', '5241')).expiry);
     assert.equal((await link(firstFlutterwave, idleRouter)).linked, true);
     assert.equal((await heartbeat(replacement)).ok, true);
+    await db.exec(await readFile(new URL('../supabase/migrations/20261203000003_market_stock_integrity.sql', import.meta.url), 'utf8'));
+    await db.exec(await readFile(new URL('../supabase/migrations/20261203000006_operator_management.sql', import.meta.url), 'utf8'));
+    const seller = await one("INSERT INTO auth.users(id,email) VALUES (gen_random_uuid(),'seller@example.test') RETURNING id");
+    const viewer = await one("INSERT INTO auth.users(id,email) VALUES (gen_random_uuid(),'viewer@example.test') RETURNING id");
+    const assign = (member, permission) => one(`SELECT set_operator_router_staff($1,$2,$3,$4) AS saved`,
+      [prepaidOwner.id, ownerRegistration.id, member === seller.id ? 'seller@example.test' : 'viewer@example.test', permission]);
+    assert.equal((await assign(seller.id, 'seller')).saved, true);
+    assert.equal((await assign(viewer.id, 'viewer')).saved, true);
+    assert.equal((await one('SELECT operator_router_role($1,$2) AS role', [prepaidOwner.id, ownerRegistration.id])).role, 'owner');
+    assert.equal((await one('SELECT operator_router_role($1,$2) AS role', [seller.id, ownerRegistration.id])).role, 'seller');
+    assert.equal((await one('SELECT operator_router_role($1,$2) AS role', [viewer.id, ownerRegistration.id])).role, 'viewer');
+
+    const elapsedId = 'f0000000-0000-4000-8000-000000000010';
+    const elapsedCode = 'ANFEDCBA987654';
+    const queueV2 = (actor, id, codes, mode = 'connected') => one(
+      'SELECT queue_operator_vouchers_v2($1,$2,$3,$4,$5,$6,$7,$8) AS queued',
+      [actor, ownerRegistration.id, id, 'Reusable evening plan', 1800, 0, codes, mode]);
+    assert.equal((await queueV2(prepaidOwner.id, elapsedId, [elapsedCode], 'elapsed')).queued, false,
+      'elapsed plans stay disabled until the updated router reports in');
+    await db.query('UPDATE operator_registrations SET voucher_tools_at=now() WHERE id=$1', [ownerRegistration.id]);
+    assert.equal((await queueV2(viewer.id, elapsedId, [elapsedCode], 'elapsed')).queued, false,
+      'report viewers cannot create vouchers');
+    assert.equal((await queueV2(seller.id, elapsedId, [elapsedCode], 'elapsed')).queued, true);
+    await db.query(`INSERT INTO operator_voucher_plans(registration_id,title,duration_seconds,data_bytes,time_mode)
+      VALUES ($1,'Evening',1800,0,'elapsed')`, [ownerRegistration.id]);
+    const v2Sync = (id, result, observations = []) => one(
+      'SELECT sync_operator_vouchers_v2($1,$2,$3,$4) AS result', [replacement, id, result, observations]);
+    assert.deepEqual((await v2Sync(null, null)).result.batch, {
+      id: elapsedId, codes: [elapsedCode], seconds: 1800, bytes: 0, mode: 'elapsed',
+    });
+    assert.deepEqual((await v2Sync(elapsedId, 'ready')).result, {});
+    const firstSeen = Math.floor(Date.now() / 1000) - 60;
+    assert.deepEqual((await v2Sync(null, null, [
+      { code: elapsedCode, state: 'active', first_seen: firstSeen, seconds: 120, bytes: 4096 },
+    ])).result, {});
+    assert.deepEqual(await one(`SELECT usage_status,connected_seconds,bytes_used,first_used_at IS NOT NULL AS first_used
+      FROM operator_voucher_tickets WHERE registration_id=$1 AND code=$2`, [ownerRegistration.id, elapsedCode]),
+    { usage_status: 'active', connected_seconds: 120, bytes_used: 4096, first_used: true });
+
+    const revokeCode = 'ANABCDEF123456';
+    const paidCode = 'ANABCDEF123457';
+    const mixedId = 'f0000000-0000-4000-8000-000000000011';
+    assert.equal((await queueV2(seller.id, mixedId, [revokeCode, paidCode])).queued, true);
+    assert.deepEqual((await v2Sync(null, null)).result.batch.codes, [revokeCode, paidCode]);
+    await v2Sync(mixedId, 'ready');
+    await db.query(`INSERT INTO market_offers(registration_id,title,price,enabled) VALUES ($1,'Evening pass',500,true)`, [ownerRegistration.id]);
+    const soldStock = await one(`INSERT INTO market_voucher_stock(offer_id,code) VALUES ($1,$2) RETURNING id`, [ownerRegistration.id, paidCode]);
+    await db.query(`INSERT INTO market_orders(reference,buyer_id,voucher_id,amount,title,network,city,status)
+      VALUES ('AN-MKT-MANAGEMENT-SOLD',$1,$2,500,'Evening pass','African Network','Lagos','paid')`, [user.id, soldStock.id]);
+    const queueActions = (codes, action) => one('SELECT queue_operator_voucher_actions($1,$2,$3,$4) AS queued',
+      [prepaidOwner.id, ownerRegistration.id, codes, action]);
+    assert.equal((await queueActions([paidCode], 'revoke')).queued, false,
+      'a paid market voucher cannot be revoked or deleted');
+    assert.equal((await queueActions([revokeCode], 'revoke')).queued, true);
+    await v2Sync(null, null, [{ code: revokeCode, state: 'revoked', first_seen: 0, seconds: 0, bytes: 0 }]);
+    assert.deepEqual(await one(`SELECT usage_status,requested_action FROM operator_voucher_tickets WHERE registration_id=$1 AND code=$2`,
+      [ownerRegistration.id, revokeCode]), { usage_status: 'revoked', requested_action: null });
+    const reportDate = await one("SELECT (now() AT TIME ZONE 'Africa/Lagos')::date AS day");
+    const report = await one('SELECT * FROM operator_sales_report($1,$2,$3,$3)', [seller.id, ownerRegistration.id, reportDate.day]);
+    assert.deepEqual({ plan: report.plan, staff: report.staff, orders: Number(report.orders), gross: Number(report.gross) },
+      { plan: 'Evening pass', staff: 'seller@example.test', orders: 1, gross: 500 });
+
     await db.exec('SET ROLE authenticated');
     await assert.rejects(() => db.query('SELECT * FROM operator_registrations'), /permission denied/);
     await assert.rejects(() => settle(transfer.id, 'mynita'), /permission denied/);
