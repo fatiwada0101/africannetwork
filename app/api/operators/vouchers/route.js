@@ -3,7 +3,7 @@ import { supabaseAdmin } from '@/lib/supabase-server.js';
 import { validateUserAuth, userUnauthorizedResponse } from '@/lib/user-auth.js';
 import { operatorCode, operatorId as uuid, operatorReply as reply, operatorRole, voucherPlan } from '@/lib/operator-access.js';
 
-const fields = 'id,title,duration_seconds,data_bytes,time_mode,codes,status,failure,created_at,operator_voucher_tickets(code,first_used_at,connected_seconds,bytes_used,usage_status,observed_at,requested_action)';
+const fields = 'id,title,duration_seconds,data_bytes,time_mode,codes,status,failure,created_at,operator_voucher_tickets(code,first_used_at,connected_seconds,bytes_used,usage_status,observed_at,requested_action,sold_at,sale_amount,sold_by_label,sale_method)';
 
 export async function GET(request) {
   const user = await validateUserAuth(request);
@@ -25,7 +25,7 @@ export async function GET(request) {
   return reply({ syncAt: data.voucher_sync_at, toolsAt: data.voucher_tools_at, role, plans: plans.data, more: batches.data.length > 20,
     batches: batches.data.slice(0, 20).map(({ codes, operator_voucher_tickets: tickets, ...batch }) => ({
     ...batch, count: codes.length, ...(batch.status === 'ready' ? {
-      ...(role !== 'viewer' ? { codes: codes.filter(code => !tickets.some(t => t.code === code && (t.requested_action || ['active','used','expired','revoked','deleted','missing'].includes(t.usage_status)))) } : {}),
+      ...(role !== 'viewer' ? { codes: codes.filter(code => !tickets.some(t => t.code === code && (t.sold_at || t.requested_action || ['active','used','expired','revoked','deleted','missing'].includes(t.usage_status)))) } : {}),
       tickets: tickets.map(({ code, ...metrics }, index) => ({ ...metrics, code: role === 'viewer' ? `Voucher ${index + 1}` : code })),
     } : {}),
   })) });
@@ -36,6 +36,22 @@ export async function POST(request) {
   if (!user?.email_confirmed_at) return userUnauthorizedResponse();
   const input = await request.json().catch(() => null);
   if (!uuid.test(input?.router || '')) return reply({ error: 'Choose a router.' }, 400);
+  if (input.action === 'record-sale') {
+    const codes = Array.isArray(input.codes) ? [...new Set(input.codes)] : [];
+    const amount = input.amount;
+    const method = input.method;
+    const reference = typeof input.reference === 'string' ? input.reference.trim() : null;
+    if (codes.length < 1 || codes.length > 25 || codes.some(code => typeof code !== 'string' || !operatorCode.test(code))
+      || !Number.isSafeInteger(amount) || amount < 0 || amount > 1000000000 || !['cash','transfer','other'].includes(method)
+      || (reference !== null && reference.length > 80)) {
+      return reply({ error: 'Choose unused vouchers, a valid amount, and a payment method.' }, 400);
+    }
+    const { data, error } = await supabaseAdmin.rpc('record_operator_voucher_sale', {
+      p_user: user.id, p_registration: input.router, p_codes: codes, p_amount: amount, p_method: method, p_reference: reference,
+    });
+    if (error) return reply({ error: 'Could not record this voucher sale.' }, 503);
+    return data ? reply({ recorded: true }, 201) : reply({ error: 'These vouchers are stale, used, already sold, or reserved in the public market. Refresh and try unused vouchers.' }, 409);
+  }
   if (['revoke','delete'].includes(input.action)) {
     const codes = Array.isArray(input.codes) ? [...new Set(input.codes)] : [];
     if (codes.length < 1 || codes.length > 25 || codes.some(code => typeof code !== 'string' || !operatorCode.test(code))) return reply({ error: 'Select up to 25 vouchers.' }, 400);

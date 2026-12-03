@@ -26,9 +26,10 @@ export function OperatorSalesReport({ registration, active }) {
   const [rows, setRows] = useState(null);
   const [plan, setPlan] = useState('');
   const [staff, setStaff] = useState('');
+  const [channel, setChannel] = useState('');
   const [error, setError] = useState('');
   const format = amount => monthlyFee(registration.country, Number(amount));
-  const shown = (rows || []).filter(row => (!plan || row.plan === plan) && (!staff || row.staff === staff));
+  const shown = (rows || []).filter(row => (!plan || row.plan === plan) && (!staff || row.staff === staff) && (!channel || row.channel === channel));
   const gross = shown.reduce((sum, row) => sum + Number(row.gross), 0);
   const orders = shown.reduce((sum, row) => sum + Number(row.orders), 0);
 
@@ -50,25 +51,41 @@ export function OperatorSalesReport({ registration, active }) {
       const currency = registration.country === 'NE' ? 'XOF' : 'NGN';
       doc.text('African Network voucher sales', 14, 16);
       doc.setFontSize(10);
-      doc.text(`${dateRange.start} to ${dateRange.end} | ${orders} orders | ${gross} ${currency}`, 14, 23);
-      autoTable(doc, { startY: 28, head: [['Order date','Offer','Voucher issued by','Orders',`Gross (${currency})`]], body: shown.map(row => [row.day,row.plan,row.staff,row.orders,row.gross]) });
+      doc.text(`${dateRange.start} to ${dateRange.end} | ${orders} vouchers | ${gross} ${currency}`, 14, 23);
+      autoTable(doc, { startY: 28, head: [['Sale date','Offer','Voucher issuer','Channel','Vouchers',`Gross (${currency})`]], body: shown.map(row => [row.day,row.plan,row.staff,row.channel === 'offline' ? 'Offline' : 'Public market',row.orders,row.gross]) });
       doc.save(`african-network-sales-${dateRange.start}.pdf`);
     } catch { setError('Could not create the sales PDF.'); }
   }
 
+  function chooseRange(from, to = daysAgo(0)) {
+    setStart(from);
+    setEnd(to);
+    setPlan('');
+    setStaff('');
+    setChannel('');
+    setDateRange({ start:from,end:to });
+  }
+
   return <section className="an-card an-form-card" aria-labelledby="owner-report-title">
-    <div><h2 id="owner-report-title">Voucher sales report</h2><p>Confirmed online sales by order date, offer, and voucher issuer. Older and imported stock may be unassigned.</p></div>
-    <form className="an-form-card" onSubmit={event => { event.preventDefault(); setPlan(''); setStaff(''); setDateRange({ start,end }); }}>
+    <div><h2 id="owner-report-title">Voucher sales report</h2><p>Public-market payments and recorded cash, bank, or mobile-transfer sales by date, offer, and voucher issuer. Older and imported stock may be unassigned.</p></div>
+    <div className="an-actions" aria-label="Quick sales report date ranges">
+      <button type="button" className="an-button an-button-secondary" onClick={() => chooseRange(daysAgo(0))}>Today</button>
+      <button type="button" className="an-button an-button-secondary" onClick={() => chooseRange(`${daysAgo(0).slice(0,7)}-01`)}>This month</button>
+      <button type="button" className="an-button an-button-secondary" onClick={() => chooseRange(daysAgo(6))}>7 days</button>
+      <button type="button" className="an-button an-button-secondary" onClick={() => chooseRange(daysAgo(29))}>30 days</button>
+    </div>
+    <form className="an-form-card" onSubmit={event => { event.preventDefault(); setPlan(''); setStaff(''); setChannel(''); setDateRange({ start,end }); }}>
       <div className="an-grid an-grid-two"><label>Start date<input type="date" required value={start} onChange={event => setStart(event.target.value)} /></label><label>End date<input type="date" required value={end} onChange={event => setEnd(event.target.value)} /></label></div>
       <div><button className="an-button an-button-secondary">Apply date range</button></div>
     </form>
     {error && <p role="alert" className="an-form-error">{error}</p>}
     {rows && <>
       <div className="an-grid an-grid-two"><label>Offer<select value={plan} onChange={event => setPlan(event.target.value)}><option value="">All offers</option>{[...new Set(rows.map(row => row.plan))].map(value => <option key={value}>{value}</option>)}</select></label>
-        <label>Voucher issuer<select value={staff} onChange={event => setStaff(event.target.value)}><option value="">All issuers</option>{[...new Set(rows.map(row => row.staff))].map(value => <option key={value}>{value}</option>)}</select></label></div>
-      <div className="an-checkout-total"><strong>{format(gross)}</strong><span>{orders} confirmed orders</span></div>
+        <label>Voucher issuer<select value={staff} onChange={event => setStaff(event.target.value)}><option value="">All issuers</option>{[...new Set(rows.map(row => row.staff))].map(value => <option key={value}>{value}</option>)}</select></label>
+        <label>Sales channel<select value={channel} onChange={event => setChannel(event.target.value)}><option value="">All channels</option><option value="public_market">Public market</option><option value="offline">Offline sales</option></select></label></div>
+      <div className="an-checkout-total"><strong>{format(gross)}</strong><span>{orders} vouchers sold</span></div>
       {shown.length ? <><div><button type="button" className="an-button an-button-primary" onClick={exportReport}>Download sales PDF</button></div>
-        <div className="an-operator-report">{shown.map(row => <div key={`${row.day}:${row.plan}:${row.staff}`} className="an-owner-payment"><div><strong>{row.plan}</strong><p>{row.day} · {row.staff}</p></div><div><strong>{format(row.gross)}</strong><p>{row.orders} sold</p></div></div>)}</div></> : <p>No confirmed sales in this selection.</p>}
+        <div className="an-operator-report">{shown.map(row => <div key={`${row.day}:${row.plan}:${row.staff}:${row.channel}`} className="an-owner-payment"><div><strong>{row.plan}</strong><p>{row.day} · {row.staff} · {row.channel === 'offline' ? 'Offline' : 'Public market'}</p></div><div><strong>{format(row.gross)}</strong><p>{row.orders} vouchers sold</p></div></div>)}</div></> : <p>No sales in this selection.</p>}
     </>}
   </section>;
 }

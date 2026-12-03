@@ -76,6 +76,9 @@ export default function OperatorVouchers({ registration, active, onStageForMarke
   const [requestId, setRequestId] = useState('');
   const [page, setPage] = useState(0);
   const [selected, setSelected] = useState([]);
+  const [saleAmount, setSaleAmount] = useState('');
+  const [saleMethod, setSaleMethod] = useState('cash');
+  const [saleReference, setSaleReference] = useState('');
   const [activationNotice, setActivationNotice] = useState('');
   const [desktopAlerts, setDesktopAlerts] = useState(false);
   const knownActivations = useRef(new Map());
@@ -83,6 +86,11 @@ export default function OperatorVouchers({ registration, active, onStageForMarke
   const ownsRouter = !registration.role || registration.role === 'owner';
   const canQueue = data?.role !== 'viewer' && Boolean(data?.syncAt) && Date.parse(registration.paid_until) > Date.now();
   const registrationType = registration.router?.onboarding_status;
+  const saleReady = ticket => ticket.usage_status === 'unused' && !ticket.first_used_at && !ticket.sold_at
+    && !ticket.requested_action && Date.now() - Date.parse(ticket.observed_at) <= 5 * 60 * 1000;
+  const saleEligibleCodes = new Set((data?.batches || []).flatMap(batch => (batch.tickets || []).filter(saleReady).map(ticket => ticket.code)));
+  const saleAmountIsValid = saleAmount.trim() !== '' && Number.isSafeInteger(Number(saleAmount)) && Number(saleAmount) >= 0 && Number(saleAmount) <= 1000000000;
+  const canRecordSelectedSale = data?.role !== 'viewer' && selected.length > 0 && saleAmountIsValid && selected.every(code => saleEligibleCodes.has(code));
 
   useEffect(() => {
     if (!active) return;
@@ -148,7 +156,7 @@ export default function OperatorVouchers({ registration, active, onStageForMarke
       await voucherRequest(id, { router: id, action, ...payload });
       setNotice(message);
       setRevision(value => value + 1);
-      if (action === 'revoke' || action === 'delete') setSelected([]);
+      if (['revoke','delete','record-sale'].includes(action)) setSelected([]);
     } catch (problem) { setError(problem.message); }
     finally { setBusy(false); }
   }
@@ -205,6 +213,19 @@ export default function OperatorVouchers({ registration, active, onStageForMarke
         }}>{action === 'delete' ? 'Delete' : 'Revoke'} selected</button>)}
       </div>}
       {activationNotice && <p role="status">{activationNotice}</p>}
+      {data?.toolsAt && data.role !== 'viewer' && <section className="an-form-card" aria-label="Record an offline voucher sale">
+        <h3>Record an offline sale</h3>
+        <p>Select recently verified unused vouchers below. Recording a sale removes those codes from public-market stock and attributes the sale to your account.</p>
+        <div className="an-grid an-grid-two">
+          <label>Amount per voucher ({registration.country === 'NE' ? 'XOF' : 'NGN'})<input type="number" min="0" max="1000000000" step="1" value={saleAmount} onChange={event => setSaleAmount(event.target.value)} required /></label>
+          <label>Payment method<select value={saleMethod} onChange={event => setSaleMethod(event.target.value)}><option value="cash">Cash</option><option value="transfer">Bank or mobile transfer</option><option value="other">Other</option></select></label>
+          <label>Payment reference <span className="an-optional">optional</span><input value={saleReference} maxLength={80} onChange={event => setSaleReference(event.target.value)} /></label>
+        </div>
+        <button type="button" className="an-button an-button-primary" disabled={busy || !canRecordSelectedSale}
+          onClick={() => updateWorkspace('record-sale', { codes:selected, amount:Number(saleAmount), method:saleMethod, reference:saleReference }, `${selected.length} offline voucher sale(s) recorded.`)}>
+          Record {selected.length || ''} selected as sold
+        </button>
+      </section>}
       {data?.batches.length === 0 && <p>No voucher batches yet.</p>}
       {data?.batches.map(batch => <article className="an-owner-payment" key={batch.id}>
         <div><strong>{batch.title}</strong><p>{batch.count} vouchers · {batch.duration_seconds / 60} min {batch.time_mode === 'elapsed' ? 'from first login' : 'connected'} · {batch.data_bytes ? `${batch.data_bytes / 1000000} MB` : 'Unlimited data'}</p>
@@ -227,9 +248,9 @@ export default function OperatorVouchers({ registration, active, onStageForMarke
           </div>
           {batch.codes?.length > 0 && <OperatorVoucherPrint batch={batch} />}
           {batch.tickets?.length > 0 && <details className="an-router-guide"><summary>Voucher activity</summary>{batch.tickets.map(ticket => <div key={ticket.code} className="an-owner-payment">
-            <div>{ownsRouter && data.toolsAt && ticket.usage_status !== 'deleted' && !ticket.requested_action ? <label className="an-checkbox"><input type="checkbox" aria-label={`Select ${ticket.code}`} checked={selected.includes(ticket.code)} disabled={!selected.includes(ticket.code) && selected.length >= 25} onChange={event => setSelected(previous => event.target.checked ? [...previous,ticket.code] : previous.filter(code => code !== ticket.code))} /> <strong>{ticket.code}</strong></label> : <strong>{ticket.code}</strong>}
+            <div>{data.toolsAt && !ticket.sold_at && !ticket.requested_action && (ownsRouter && ticket.usage_status !== 'deleted' || data.role === 'seller' && saleReady(ticket)) ? <label className="an-checkbox"><input type="checkbox" aria-label={`Select ${ticket.code}`} checked={selected.includes(ticket.code)} disabled={!selected.includes(ticket.code) && selected.length >= 25} onChange={event => setSelected(previous => event.target.checked ? [...previous,ticket.code] : previous.filter(code => code !== ticket.code))} /> <strong>{ticket.code}</strong></label> : <strong>{ticket.code}</strong>}
               <p>{ticket.first_used_at ? `First used ${new Date(ticket.first_used_at).toLocaleString()}` : 'No first use recorded'} · {Math.floor(ticket.connected_seconds / 60)} connected min · {(ticket.bytes_used / 1000000).toFixed(1)} MB</p></div>
-            <span className="an-owner-status">{ticket.requested_action ? `${ticket.requested_action} queued` : ticket.usage_status === 'unseen' ? 'Awaiting status' : ticket.usage_status}</span>
+            <span className="an-owner-status">{ticket.sold_at ? `Sold offline · ${ticket.sale_amount} ${registration.country === 'NE' ? 'XOF' : 'NGN'} · ${ticket.sold_by_label}` : ticket.requested_action ? `${ticket.requested_action} queued` : ticket.usage_status === 'unseen' ? 'Awaiting status' : ticket.usage_status}</span>
           </div>)}</details>}
         </div><span className={`an-owner-status${batch.status === 'ready' ? ' an-owner-status-good' : ''}`}>{batch.status === 'ready' ? 'Ready' : batch.status === 'failed' ? 'Needs attention' : 'Queued'}</span>
       </article>)}

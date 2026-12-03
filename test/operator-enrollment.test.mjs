@@ -207,6 +207,7 @@ test('operator registration, verification, and settlement preserve payment and r
     assert.equal((await heartbeat(replacement)).ok, true);
     await db.exec(await readFile(new URL('../supabase/migrations/20261203000003_market_stock_integrity.sql', import.meta.url), 'utf8'));
     await db.exec(await readFile(new URL('../supabase/migrations/20261203000006_operator_management.sql', import.meta.url), 'utf8'));
+    await db.exec(await readFile(new URL('../supabase/migrations/20261203000007_operator_offline_sales.sql', import.meta.url), 'utf8'));
     const seller = await one("INSERT INTO auth.users(id,email) VALUES (gen_random_uuid(),'seller@example.test') RETURNING id");
     const viewer = await one("INSERT INTO auth.users(id,email) VALUES (gen_random_uuid(),'viewer@example.test') RETURNING id");
     const assign = (member, permission) => one(`SELECT set_operator_router_staff($1,$2,$3,$4) AS saved`,
@@ -246,26 +247,42 @@ test('operator registration, verification, and settlement preserve payment and r
 
     const revokeCode = 'ANABCDEF123456';
     const paidCode = 'ANABCDEF123457';
+    const offlineCode = 'ANABCDEF123458';
     const mixedId = 'f0000000-0000-4000-8000-000000000011';
-    assert.equal((await queueV2(seller.id, mixedId, [revokeCode, paidCode])).queued, true);
-    assert.deepEqual((await v2Sync(null, null)).result.batch.codes, [revokeCode, paidCode]);
+    assert.equal((await queueV2(seller.id, mixedId, [revokeCode, paidCode, offlineCode])).queued, true);
+    assert.deepEqual((await v2Sync(null, null)).result.batch.codes, [revokeCode, paidCode, offlineCode]);
     await v2Sync(mixedId, 'ready');
+    await v2Sync(null, null, [revokeCode, paidCode, offlineCode].map(code => ({
+      code,state:'unused',first_seen:0,seconds:0,bytes:0,
+    })));
     await db.query(`INSERT INTO market_offers(registration_id,title,price,enabled) VALUES ($1,'Evening pass',500,true)`, [ownerRegistration.id]);
     const soldStock = await one(`INSERT INTO market_voucher_stock(offer_id,code) VALUES ($1,$2) RETURNING id`, [ownerRegistration.id, paidCode]);
     await db.query(`INSERT INTO market_orders(reference,buyer_id,voucher_id,amount,title,network,city,status)
       VALUES ('AN-MKT-MANAGEMENT-SOLD',$1,$2,500,'Evening pass','African Network','Lagos','paid')`, [user.id, soldStock.id]);
     const queueActions = (codes, action) => one('SELECT queue_operator_voucher_actions($1,$2,$3,$4) AS queued',
       [prepaidOwner.id, ownerRegistration.id, codes, action]);
+    const recordSale = (actor, codes, amount, method = 'cash') => one(
+      'SELECT record_operator_voucher_sale($1,$2,$3,$4,$5,$6) AS recorded',
+      [actor, ownerRegistration.id, codes, amount, method, 'TEST-SALE-1']);
+    assert.equal((await recordSale(viewer.id, [offlineCode], 400)).recorded, false,
+      'report viewers cannot record sales');
     assert.equal((await queueActions([paidCode], 'revoke')).queued, false,
       'a paid market voucher cannot be revoked or deleted');
     assert.equal((await queueActions([revokeCode], 'revoke')).queued, true);
     await v2Sync(null, null, [{ code: revokeCode, state: 'revoked', first_seen: 0, seconds: 0, bytes: 0 }]);
     assert.deepEqual(await one(`SELECT usage_status,requested_action FROM operator_voucher_tickets WHERE registration_id=$1 AND code=$2`,
       [ownerRegistration.id, revokeCode]), { usage_status: 'revoked', requested_action: null });
+    assert.equal((await recordSale(seller.id,[offlineCode],400,'transfer')).recorded,true);
+    assert.equal((await recordSale(seller.id,[offlineCode],400,'transfer')).recorded,false,
+      'a voucher cannot be recorded as sold twice');
+    assert.equal((await queueActions([offlineCode],'delete')).queued,false,
+      'sold offline vouchers cannot later be revoked or deleted');
     const reportDate = await one("SELECT (now() AT TIME ZONE 'Africa/Lagos')::date AS day");
-    const report = await one('SELECT * FROM operator_sales_report($1,$2,$3,$3)', [seller.id, ownerRegistration.id, reportDate.day]);
-    assert.deepEqual({ plan: report.plan, staff: report.staff, orders: Number(report.orders), gross: Number(report.gross) },
-      { plan: 'Evening pass', staff: 'seller@example.test', orders: 1, gross: 500 });
+    const reportRows = (await db.query('SELECT * FROM operator_sales_report($1,$2,$3,$3) ORDER BY channel', [seller.id, ownerRegistration.id, reportDate.day])).rows;
+    assert.deepEqual(reportRows.map(report => ({ channel:report.channel,plan:report.plan,staff:report.staff,orders:Number(report.orders),gross:Number(report.gross) })), [
+      { channel:'offline',plan:'Reusable evening plan',staff:'seller@example.test',orders:1,gross:400 },
+      { channel:'public_market',plan:'Evening pass',staff:'seller@example.test',orders:1,gross:500 },
+    ]);
 
     await db.exec('SET ROLE authenticated');
     await assert.rejects(() => db.query('SELECT * FROM operator_registrations'), /permission denied/);
